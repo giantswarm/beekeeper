@@ -10,6 +10,8 @@ Until the new code lands, the repository holds a skeleton:
 - `api/v1alpha1`, Beekeeper's resources: runners, agent tasks, agent sessions and
   subscriptions ([docs/api.md](docs/api.md)), with their generated CustomResourceDefinitions in
   `config/crd`.
+- `internal/placement`, `internal/pace` and `internal/focus`, the pure functions that decide which
+  runner takes a task and when a subscription may start a session ([docs/placement.md](docs/placement.md)).
 - `helm/beekeeper`, a chart that installs no resources.
 - The generated build, test and release pipeline (CircleCI and GitHub Actions).
 
