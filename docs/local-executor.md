@@ -1,0 +1,31 @@
+# Local executor
+
+An accepting runner calls `local.New` once and `Start` for each accepted offer. Pass the session lifetime context to `Start`. Its callback receives progress changes and one terminal report. The runner owns heartbeats, placement decisions and transcript upload.
+
+## Host setup
+
+Use a local Linux Docker Engine with read-only image mounts (tested with Engine 29.10). Run one runner OS account per organization, with its own private session directory, git credential helper, public git author identity and provider subscriptions.
+
+A profile selects the exact `(harness, subscription, provider)` advertised by the runner. Supply its model ID and model API origin. An authenticated gateway on the host's loopback address can back the origin. A profile can also supply an authenticating HTTP transport for a remote HTTPS endpoint. Codex speaks the Responses API. Claude Code and OMP speak the Messages API. Set the runner's context resolver when offers carry bundle references.
+
+The defaults in [docker.go](../internal/executor/local/docker.go) pin Claude, Codex and OMP to the platform harnesses from release 1.33.2 and the network toolchain to 0.1.0. Pre-pull the configured references with `docker pull <image>@sha256:<digest>`. To track an installation's versions, set the profile's image and named toolchain references to the digests from that installation. Docker mounts each toolchain read-only at `/opt/kagent/tools/<name>` and appends its `bin` directory to PATH. Agy needs a platform image before it can be advertised here.
+
+The platform publishes the harness references and toolchain layout in [agent-toolchains](https://github.com/giantswarm/agent-toolchains).
+
+## What a session can access
+
+Each container runs as UID 65532 with an empty home, a temporary writable checkout, a read-only root filesystem and no external network interface. Its input is a read-only task file. Its only connection to the host is a session-specific Unix socket. A loopback relay from the network toolchain makes that socket reachable by ordinary git and model clients.
+
+The host proxy forwards model requests to the selected subscription. For git, it permits smart HTTP discovery, fetch and push for the offered GitHub repository. It obtains the host's git login from the credential helper after checking the route, applies the login to the outbound request and refuses redirects. The harness can commit with the configured public author name and email. An existing offered branch is checked out. A new branch starts at the remote default branch.
+
+Docker removes the checkout and home when the session ends. Pushed commits remain on the forge. The runner's private session directory keeps a JSON-lines transcript of assistant text, progress and the outcome. Known credential patterns are redacted. The executor discards raw tool arguments, tool output and CLI stderr. The transcript location in each report is a host path the runner can read for upload.
+
+## Verify locally
+
+With the default images pulled, run the three platform CLIs against local model fixtures and a disposable git repository.
+
+```sh
+BEEKEEPER_LOCAL_DOCKER_TEST=1 go test -race -count=1 ./internal/executor/local
+```
+
+The Codex scenario executes a shell tool, checks the host filesystem and environment boundary, clones a repository, commits and pushes a branch, and returns a structured result. Its cancellation case stops a session between tool calls and reads the retained transcript. Claude and OMP each complete a Messages turn and return their structured result. These tests use synthetic credentials.
