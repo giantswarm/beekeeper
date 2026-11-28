@@ -7,10 +7,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
+	"net"
 	"net/url"
 	"os"
 	"sync"
+	"syscall"
 
 	pb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
 	"google.golang.org/grpc/codes"
@@ -149,26 +152,26 @@ func (e *Executor) open(ctx context.Context, task string, offer *runnerapi.Offer
 	} else if err != nil {
 		return r, observation{}, err
 	}
-	if r.Turn != nil {
-		return r, observation{}, nil
-	}
-	if r.Refused {
+	if r.ReplayBlocked {
 		// A previous ambiguous start may already exist. Only a newly
 		// accepted offer can authorize another attempt with the same key.
 		if offer == nil {
-			return r, observation{}, ErrRefused
+			return r, observation{}, errors.New("previous platform error requires a newly accepted offer")
 		}
-		r.Refused = false
+		r.ReplayBlocked = false
 		if err := e.save(r); err != nil {
 			return r, observation{}, err
 		}
 	}
+	if r.Turn != nil {
+		return r, observation{}, nil
+	}
 	ref, first, err := e.startTurn(ctx, r)
-	if errors.Is(err, ErrRefused) {
-		if fresh {
+	if err != nil && !lostReply(err) {
+		if fresh && errors.Is(err, ErrRefused) {
 			e.remove(r)
 		} else {
-			r.Refused = true
+			r.ReplayBlocked = true
 			err = errors.Join(err, e.save(r))
 		}
 	}
@@ -177,6 +180,18 @@ func (e *Executor) open(ctx context.Context, task string, offer *runnerapi.Offer
 	}
 	r.Turn, r.Message = ref, ""
 	return r, first, e.save(r)
+}
+
+// Only transport interruption leaves a start automatically replayable. In
+// particular a caller's HTTP address policy can return an opaque error.
+func lostReply(err error) bool {
+	if errors.Is(err, ErrRefused) {
+		return false
+	}
+	netErr, ok := errors.AsType[net.Error](err)
+	return errors.Is(err, io.EOF) || errors.Is(err, io.ErrUnexpectedEOF) ||
+		errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) ||
+		errors.Is(err, syscall.ECONNRESET) || errors.Is(err, syscall.EPIPE) || ok && netErr.Timeout()
 }
 
 func (e *Executor) forget(task string, s *live) {
@@ -206,6 +221,8 @@ func (e *Executor) watch(ctx context.Context, s *live, r record, first observati
 		return
 	}
 	if err != nil {
+		r.ReplayBlocked = true
+		err = errors.Join(err, e.save(r))
 		e.forget(r.Task, s)
 		base.Phase, base.Reason = api.SessionFailed, "follow A2A turn: "+err.Error()
 		report(base)

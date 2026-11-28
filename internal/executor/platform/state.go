@@ -14,15 +14,15 @@ import (
 // with the same first message and request ID. The grant never goes on disk.
 // Once a turn is known, only its routing information is needed.
 type record struct {
-	Task         string   `json:"task"`
-	Organization string   `json:"organization"`
-	RequestID    string   `json:"requestId"`
-	Agent        string   `json:"agent"`
-	Workspace    string   `json:"workspace"`
-	Message      string   `json:"message,omitempty"`
-	Turn         *turnRef `json:"turn,omitempty"`
-	Refused      bool     `json:"refused,omitempty"`
-	Ended        bool     `json:"ended,omitempty"`
+	Task          string   `json:"task"`
+	Organization  string   `json:"organization"`
+	RequestID     string   `json:"requestId"`
+	Agent         string   `json:"agent"`
+	Workspace     string   `json:"workspace"`
+	Message       string   `json:"message,omitempty"`
+	Turn          *turnRef `json:"turn,omitempty"`
+	ReplayBlocked bool     `json:"replayBlocked,omitempty"`
+	Ended         bool     `json:"ended,omitempty"`
 }
 
 type turnRef struct {
@@ -104,7 +104,7 @@ func (e *Executor) Pending() ([]string, error) {
 		if r.Organization != e.config.Organization || filepath.Base(e.path(r.Task)) != f.Name() {
 			return nil, errors.New("platform session record belongs to another task or organization")
 		}
-		if !r.Refused {
+		if !r.ReplayBlocked {
 			tasks = append(tasks, r.Task)
 		}
 	}

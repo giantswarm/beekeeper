@@ -357,7 +357,7 @@ func TestRecoverLostStartReply(t *testing.T) {
 		if err != nil {
 			return nil, err
 		}
-		return nil, errors.New("connection dropped after start")
+		return nil, io.ErrUnexpectedEOF
 	})
 	e := makeExecutor(t, cfg)
 	ctx := caller(t.Context())
@@ -484,7 +484,7 @@ func TestRefusedReplayPreservesRequestID(t *testing.T) {
 		t.Fatalf("refused replay pending: %v, %v", pending, err)
 	}
 	e = makeExecutor(t, l.cfg)
-	if err := e.Resume(ctx, taskName, discard); !errors.Is(err, ErrRefused) {
+	if err := e.Resume(ctx, taskName, discard); err == nil {
 		t.Fatal(err)
 	}
 	reports := make(chan runnerapi.SessionReport, 3)
@@ -498,4 +498,26 @@ func TestRefusedReplayPreservesRequestID(t *testing.T) {
 	}
 	l.edge.finish(complete, "recovered")
 	receive(t, reports)
+}
+
+func TestOpaqueAddressPolicyErrorIsNotReplayed(t *testing.T) {
+	l := newLab(t)
+	refusal := errors.New("destination refused by HTTP transport")
+	var calls atomic.Int32
+	l.cfg.AgentManager = toolFunc(func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		calls.Add(1)
+		return nil, refusal
+	})
+	e := makeExecutor(t, l.cfg)
+	discard := func(runnerapi.SessionReport) {}
+	if err := e.Start(t.Context(), offer, discard); !errors.Is(err, refusal) {
+		t.Fatal(err)
+	}
+	restarted := makeExecutor(t, l.cfg)
+	if tasks, err := restarted.Pending(); err != nil || len(tasks) != 0 {
+		t.Fatalf("pending: %v, %v", tasks, err)
+	}
+	if err := restarted.Resume(t.Context(), taskName, discard); err == nil || calls.Load() != 1 {
+		t.Fatalf("policy refusal retried: %v", err)
+	}
 }
