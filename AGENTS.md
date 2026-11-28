@@ -43,5 +43,7 @@ below. Where they differ from this block, they take precedence.
 - beekeeper is being rebuilt as a new major version. The previous implementation has been
   removed; `main.go` is a placeholder and `helm/beekeeper` installs no resources.
 - Build and test with `make build` and `make test`, the targets CI's `go-build` job runs.
+- After changing a type in `api/`, run `make generate` and commit `zz_generated.deepcopy.go` and
+  `config/crd` with it.
 - Releases are cut from the squashed pull request title (`cliff.toml`): `feat` and `fix` release,
   `chore`, `ci`, `docs` and `test` do not.

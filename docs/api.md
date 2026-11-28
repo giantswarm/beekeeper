@@ -1,0 +1,90 @@
+# Beekeeper's API
+
+Beekeeper keeps an organization's agents working. A run offers an agent task
+("implement issue X in repo Y with this context"), and Beekeeper places it on a
+runner of the same organization that may and can run it, keeps its session
+alive and reports how it went. Beekeeper knows nothing about pull requests or
+boards.
+
+Its state is four custom resources in the group `beekeeper.giantswarm.io`,
+version `v1alpha1`. Each lives in its organization's namespace. Beekeeper
+writes them; people and runs reach them through Beekeeper's tools, which check
+who calls. The Go types are in [`api/v1alpha1`](../api/v1alpha1), and the
+generated CustomResourceDefinitions in [`config/crd`](../config/crd).
+
+## Runner
+
+A process on a laptop, a build machine or in a cluster that runs the
+organization's agent sessions. A member of the organization registers it and
+becomes its **host**: sessions run and push as the host. An idle runner is one
+process waiting on its stream to Beekeeper.
+
+| Field | Meaning |
+|---|---|
+| `spec.host`, `spec.installation` | The host and the installation the runner is registered on. The runner's key is bound to both and to the namespace's organization. |
+| `spec.kind` | `local`, `cluster` or `responder` (incident tasks only). |
+| `spec.slots` | How many sessions it runs at once. |
+| `spec.focus` | A board filter in GitHub's syntax, such as `team:Bumblebee`, matched against a task's fields. Empty matches every task. |
+| `spec.purposes` | The task kinds it takes. Empty takes every kind. |
+| `spec.harnesses` | The agent CLIs it can run, each logged in to a Subscription. |
+| `spec.capabilities` | What it can run beyond a harness, such as `docker` or `agentlab`. |
+| `spec.limits` | The pressure bounds for getting offers: load per CPU, free memory, free disk, the host's GitHub budget. |
+| `spec.keyHash` | The SHA-256 of the runner's key. The key is shown once, at registration. |
+| `status.pressure` | The runner's latest report, including the host's busy flag. |
+| `status.hostAccess` | Beekeeper's latest check, before an offer, that the host may still use the organization's namespace. |
+
+## AgentTask
+
+A piece of agent work a run offered. The run follows its status.
+
+| Field | Meaning |
+|---|---|
+| `spec.key` | The run's idempotency key: offering it again returns the same task. |
+| `spec.kind`, `spec.class` | The work (`implement`, `review`, …) and its class: `incident`, `repair`, `continuing` or `starting`. |
+| `spec.priority` | The run's priority, lower first. |
+| `spec.subject`, `spec.repo`, `spec.branch` | What the task is about and where the session works. |
+| `spec.fields` | The subject's board fields, matched against runners' focus. |
+| `spec.requires` | Capabilities, and optionally a harness, the runner must have. |
+| `spec.prefer` | A runner, a provider, a provider to avoid, and capabilities that go first among runners that fit. |
+| `spec.context` | A reference to the context bundle the runner fetches on accepting. |
+| `spec.deadline` | The latest time a session may start. |
+| `status.phase` | `Queued`, `Offered`, `Started`, `Running`, then one outcome: `Succeeded`, `Failed`, `Lost` (the heartbeat lease expired) or `Canceled`. An ended task never changes again: retries are new tasks, which the run decides on. |
+| `status.reason` | While queued, why it waits, naming the gate with its numbers, such as `no free slot with docker`. Once failed, why. |
+| `status.runner`, `status.harness`, `status.subscription`, `status.provider` | Where it runs. |
+| `status.progress`, `status.result` | Turns, tool calls, pushes and tokens; then the session's summary, commits, findings and questions. |
+| `status.reservation` | Subscription headroom held for the session until a newer reading includes its use. |
+| `status.declines` | Each runner's latest refusal, with its reason. |
+
+## AgentSession
+
+One session, wherever it runs: its task and subject, runner, host, harness,
+model and subscription, its start and end, its progress and result, and where
+its transcript lives. Its liveness always comes through its runner's
+heartbeats. A session that fails within seconds of its start counts as a
+placement failure: the task is placed again, and a new session is recorded.
+
+## Subscription
+
+A provider account, the login inside an agent CLI. Several runners may share
+one. Runners read its use through the provider's CLI and report it; Beekeeper
+keeps the newest reading.
+
+| Field | Meaning |
+|---|---|
+| `spec.provider` | `anthropic`, `openai`, `google`, … |
+| `spec.unpaced` | An account without a weekly budget, such as an API key. |
+| `spec.weekLength`, `spec.shortWindowStop`, `spec.headroom`, `spec.staleAfter`, `spec.reservePerSession` | The pace rules. Unset rules take Beekeeper's defaults. |
+| `status.reading` | The weekly and short-window use in percent, when the weekly window resets, when it was read and by which runner. |
+
+A session starts on a subscription only while its weekly use is at or below
+even pace (the elapsed share of the week) and its short window is below its
+stop threshold. Work that finishes something already started may run ahead of
+pace by the headroom. A reading older than `staleAfter` counts as no room.
+
+## Generating
+
+The deepcopy functions and the CustomResourceDefinitions are generated:
+
+```bash
+make generate
+```

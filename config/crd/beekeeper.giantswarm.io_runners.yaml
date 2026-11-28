@@ -1,0 +1,300 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: runners.beekeeper.giantswarm.io
+spec:
+  group: beekeeper.giantswarm.io
+  names:
+    categories:
+    - beekeeper
+    kind: Runner
+    listKind: RunnerList
+    plural: runners
+    singular: runner
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.host
+      name: Host
+      type: string
+    - jsonPath: .spec.kind
+      name: Kind
+      type: string
+    - jsonPath: .spec.slots
+      name: Slots
+      type: integer
+    - jsonPath: .status.connected
+      name: Connected
+      type: boolean
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Runner is a process on a laptop, a build machine or in a cluster that runs
+          an organization's agent sessions. An idle runner is one process waiting on
+          its stream to Beekeeper.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: RunnerSpec is what a runner's host registered.
+            properties:
+              capabilities:
+                description: |-
+                  Capabilities are what the runner can run beyond a harness, such as
+                  docker or agentlab.
+                items:
+                  type: string
+                type: array
+              focus:
+                description: "Focus is a board filter in GitHub's syntax, such as
+                  `team:Bumblebee`\nor `kind:\"Bug \U0001F41E\"`, matched against
+                  a task's fields. Empty matches\nevery task."
+                type: string
+              harnesses:
+                description: |-
+                  Harnesses are the agent CLIs the runner can run, each with its
+                  subscription.
+                items:
+                  description: Harness is an agent CLI a runner can run, logged in
+                    to one subscription.
+                  properties:
+                    name:
+                      description: Name is the harness, such as claude, codex or gemini.
+                      minLength: 1
+                      type: string
+                    subscription:
+                      description: |-
+                        Subscription is the name of the Subscription the harness is logged in
+                        to, in the runner's namespace.
+                      minLength: 1
+                      type: string
+                  required:
+                  - name
+                  - subscription
+                  type: object
+                type: array
+              host:
+                description: |-
+                  Host is the person who registered the runner and is responsible for
+                  it: the username Kubernetes knows them by. Sessions run and push as
+                  the host.
+                minLength: 1
+                type: string
+              installation:
+                description: Installation is the installation the runner is registered
+                  on.
+                minLength: 1
+                type: string
+              keyHash:
+                description: |-
+                  KeyHash is the SHA-256 of the runner's key, in hex. The key itself is
+                  shown once, at registration, and never stored.
+                pattern: ^[0-9a-f]{64}$
+                type: string
+              kind:
+                default: local
+                description: Kind says where the runner runs.
+                enum:
+                - local
+                - cluster
+                - responder
+                type: string
+              limits:
+                description: Limits bound the runner's pressure for it to get offers.
+                properties:
+                  maxLoad:
+                    description: MaxLoad is the highest load per CPU.
+                    type: number
+                  minFreeDisk:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: MinFreeDisk is the least free disk.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  minFreeMemory:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: MinFreeMemory is the least free memory.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  minGitHubRemaining:
+                    description: MinGitHubRemaining is the least remaining GitHub
+                      budget of the host.
+                    format: int32
+                    type: integer
+                type: object
+              purposes:
+                description: |-
+                  Purposes are the task kinds the runner takes, such as review. Empty
+                  takes every kind.
+                items:
+                  type: string
+                type: array
+              slots:
+                description: Slots is how many sessions the runner runs at once.
+                format: int32
+                minimum: 0
+                type: integer
+            required:
+            - host
+            - installation
+            - keyHash
+            - slots
+            type: object
+          status:
+            description: RunnerStatus is what Beekeeper last learnt about a runner.
+            properties:
+              conditions:
+                description: Conditions are the runner's conditions.
+                items:
+                  description: Condition contains details for one aspect of the current
+                    state of this API Resource.
+                  properties:
+                    lastTransitionTime:
+                      description: |-
+                        lastTransitionTime is the last time the condition transitioned from one status to another.
+                        This should be when the underlying condition changed.  If that is not known, then using the time when the API field changed is acceptable.
+                      format: date-time
+                      type: string
+                    message:
+                      description: |-
+                        message is a human readable message indicating details about the transition.
+                        This may be an empty string.
+                      maxLength: 32768
+                      type: string
+                    observedGeneration:
+                      description: |-
+                        observedGeneration represents the .metadata.generation that the condition was set based upon.
+                        For instance, if .metadata.generation is currently 12, but the .status.conditions[x].observedGeneration is 9, the condition is out of date
+                        with respect to the current state of the instance.
+                      format: int64
+                      minimum: 0
+                      type: integer
+                    reason:
+                      description: |-
+                        reason contains a programmatic identifier indicating the reason for the condition's last transition.
+                        Producers of specific condition types may define expected values and meanings for this field,
+                        and whether the values are considered a guaranteed API.
+                        The value should be a CamelCase string.
+                        This field may not be empty.
+                      maxLength: 1024
+                      minLength: 1
+                      pattern: ^[A-Za-z]([A-Za-z0-9_,:]*[A-Za-z0-9_])?$
+                      type: string
+                    status:
+                      description: status of the condition, one of True, False, Unknown.
+                      enum:
+                      - "True"
+                      - "False"
+                      - Unknown
+                      type: string
+                    type:
+                      description: type of condition in CamelCase or in foo.example.com/CamelCase.
+                      maxLength: 316
+                      pattern: ^([a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*/)?(([A-Za-z0-9][-A-Za-z0-9_.]*)?[A-Za-z0-9])$
+                      type: string
+                  required:
+                  - lastTransitionTime
+                  - message
+                  - reason
+                  - status
+                  - type
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - type
+                x-kubernetes-list-type: map
+              connected:
+                description: Connected is true while the runner holds its stream open.
+                type: boolean
+              hostAccess:
+                description: |-
+                  HostAccess says whether the host may still use the organization's
+                  namespace, as Beekeeper last checked before an offer.
+                properties:
+                  allowed:
+                    description: |-
+                      Allowed is true when the host's login was valid and the host may use
+                      the organization's namespace.
+                    type: boolean
+                  checkedAt:
+                    description: CheckedAt is when Beekeeper checked.
+                    format: date-time
+                    type: string
+                  reason:
+                    description: Reason says why access was refused.
+                    type: string
+                required:
+                - allowed
+                - checkedAt
+                type: object
+              lastSeen:
+                description: LastSeen is when the runner last reached Beekeeper.
+                format: date-time
+                type: string
+              pressure:
+                description: Pressure is the runner's latest report.
+                properties:
+                  busy:
+                    description: Busy is set by the host to take no new work.
+                    type: boolean
+                  freeDisk:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: FreeDisk is the free space where the runner keeps
+                      its workspaces.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  freeMemory:
+                    anyOf:
+                    - type: integer
+                    - type: string
+                    description: FreeMemory is the memory available to new work.
+                    pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                    x-kubernetes-int-or-string: true
+                  gitHubRemaining:
+                    description: |-
+                      GitHubRemaining is the host's remaining GitHub API budget, since
+                      agents push and read as the host. Unset means unknown.
+                    format: int32
+                    type: integer
+                  load:
+                    description: Load is the one-minute load average divided by the
+                      number of CPUs.
+                    type: number
+                  observedAt:
+                    description: ObservedAt is when the runner measured this.
+                    format: date-time
+                    type: string
+                type: object
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

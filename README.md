@@ -7,6 +7,9 @@ removed from this repository; its releases remain on
 Until the new code lands, the repository holds a skeleton:
 
 - `main.go`, a placeholder binary that has no commands yet.
+- `api/v1alpha1`, Beekeeper's resources: runners, agent tasks, agent sessions and
+  subscriptions ([docs/api.md](docs/api.md)), with their generated CustomResourceDefinitions in
+  `config/crd`.
 - `helm/beekeeper`, a chart that installs no resources.
 - The generated build, test and release pipeline (CircleCI and GitHub Actions).
 
@@ -15,6 +18,7 @@ Until the new code lands, the repository holds a skeleton:
 ```bash
 make build   # the binary for this machine
 make test    # Go tests and the chart's unit tests
+make generate  # deepcopy functions and CustomResourceDefinitions from api/
 pre-commit run --all-files
 ```
 
