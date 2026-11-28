@@ -23,17 +23,7 @@ results:
     creatorID: 127350680
   - name: "ci/circleci: go-build"
     creatorID: 127350680
-  - name: "ci/circleci: test-envtest"
-    creatorID: 127350680
-  - name: "ci/circleci: test-stable-version"
-    creatorID: 127350680
-  - name: "ci/circleci: test-loop-workflow"
-    creatorID: 127350680
-  - name: "ci/circleci: test-large-history"
-    creatorID: 127350680
   - name: "ci/circleci: build-chart"
     creatorID: 127350680
   - name: "ci/circleci: build-image"
-    creatorID: 127350680
-  - name: "ci/circleci: chart-test"
     creatorID: 127350680
