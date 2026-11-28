@@ -171,6 +171,16 @@ spec:
           status:
             description: AgentTaskStatus is where a task stands and what it led to.
             properties:
+              cancelReason:
+                description: CancelReason is the reason the run gave for the cancel.
+                type: string
+              cancelRequestedAt:
+                description: |-
+                  CancelRequestedAt is when the run asked to cancel the task. A started
+                  session is canceled once its runner confirms; a task whose runner
+                  never confirms ends Canceled, not Lost, when its lease expires.
+                format: date-time
+                type: string
               declines:
                 description: Declines are the runners' refusals, the latest per runner.
                 items:

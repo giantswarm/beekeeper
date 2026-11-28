@@ -205,6 +205,14 @@ type AgentTaskStatus struct {
 	// Reservation is the headroom held on the session's subscription.
 	// +optional
 	Reservation *Reservation `json:"reservation,omitempty"`
+	// CancelRequestedAt is when the run asked to cancel the task. A started
+	// session is canceled once its runner confirms; a task whose runner
+	// never confirms ends Canceled, not Lost, when its lease expires.
+	// +optional
+	CancelRequestedAt *metav1.Time `json:"cancelRequestedAt,omitempty"`
+	// CancelReason is the reason the run gave for the cancel.
+	// +optional
+	CancelReason string `json:"cancelReason,omitempty"`
 	// Declines are the runners' refusals, the latest per runner.
 	// +optional
 	// +listType=map

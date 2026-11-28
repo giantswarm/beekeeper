@@ -249,6 +249,10 @@ func (in *AgentTaskStatus) DeepCopyInto(out *AgentTaskStatus) {
 		*out = new(Reservation)
 		(*in).DeepCopyInto(*out)
 	}
+	if in.CancelRequestedAt != nil {
+		in, out := &in.CancelRequestedAt, &out.CancelRequestedAt
+		*out = (*in).DeepCopy()
+	}
 	if in.Declines != nil {
 		in, out := &in.Declines, &out.Declines
 		*out = make([]Decline, len(*in))
