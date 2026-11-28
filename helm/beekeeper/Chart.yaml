@@ -1,6 +1,6 @@
 apiVersion: v2
 name: beekeeper
-description: beekeeper serve, the central instance - leases, holds, merge lanes, notes and the agent roster as MCP tools behind muster, over beekeeper.giantswarm.io resources
+description: beekeeper, being rebuilt; this chart version installs no resources
 type: application
 version: 0.1.0
 appVersion: "0.1.0"
