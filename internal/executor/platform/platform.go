@@ -1,0 +1,288 @@
+// Package platform runs an accepted offer as one kagent session and A2A turn.
+package platform
+
+import (
+	"context"
+	"crypto/rand"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/url"
+	"os"
+	"sync"
+
+	pb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/status"
+
+	api "github.com/giantswarm/beekeeper/api/v1alpha1"
+	"github.com/giantswarm/beekeeper/internal/executor"
+	"github.com/giantswarm/beekeeper/pkg/runnerapi"
+)
+
+// ErrRefused identifies an explicit policy or grant refusal. A retry with
+// another identity would change who owns the session.
+var ErrRefused = errors.New("platform access refused")
+
+// Profile maps an advertised placement to an agent and its workspace-manager workspace.
+type Profile struct {
+	Harness, Subscription, Provider string
+	Agent, Workspace                string
+}
+
+type Config struct {
+	Organization string
+	// StateDir is private and exclusive to one runner and caller identity.
+	StateDir string
+	Profiles []Profile
+	// Supply initialized clients for the same caller. The caller's transport
+	// owns its per-service credentials, refresh and address policy.
+	AgentManager, WorkspaceManager ToolCaller
+	A2A                            pb.A2AServiceClient
+	ResolveContext                 func(context.Context, string) (json.RawMessage, error)
+}
+
+type Executor struct {
+	config   Config
+	profiles map[[3]string]Profile
+	mu       sync.Mutex
+	active   map[string]*live
+}
+
+type live struct {
+	ready chan struct{}
+	// Published by closing ready.
+	ref      *turnRef
+	startErr error
+	stop     context.CancelCauseFunc
+}
+
+var _ executor.Executor = (*Executor)(nil)
+
+func New(cfg Config) (*Executor, error) {
+	if cfg.Organization == "" || cfg.StateDir == "" || cfg.AgentManager == nil || cfg.WorkspaceManager == nil || cfg.A2A == nil || len(cfg.Profiles) == 0 {
+		return nil, errors.New("platform executor requires an organization, state directory, managers, A2A client and profiles")
+	}
+	e := &Executor{config: cfg, profiles: make(map[[3]string]Profile), active: make(map[string]*live)}
+	for _, p := range cfg.Profiles {
+		key := [3]string{p.Harness, p.Subscription, p.Provider}
+		if p.Agent == "" || p.Workspace == "" || p.Harness == "" || p.Subscription == "" || p.Provider == "" {
+			return nil, errors.New("incomplete platform profile")
+		}
+		if _, exists := e.profiles[key]; exists {
+			return nil, errors.New("duplicate platform profile")
+		}
+		e.profiles[key] = p
+	}
+	if err := os.MkdirAll(cfg.StateDir, 0700); err != nil {
+		return nil, err
+	}
+	fi, err := os.Lstat(cfg.StateDir)
+	if err != nil {
+		return nil, err
+	}
+	if !fi.IsDir() || fi.Mode().Perm()&0077 != 0 {
+		return nil, errors.New("platform state directory must be private to the runner")
+	}
+	return e, nil
+}
+
+// Start takes a session-lifetime context. Canceling that context detaches the
+// observer for shutdown. Only Cancel requests that the remote turn stop.
+func (e *Executor) Start(ctx context.Context, offer runnerapi.Offer, report func(runnerapi.SessionReport)) error {
+	return e.attach(ctx, offer.Task, &offer, report)
+}
+
+// Resume reattaches an already accepted task after a restart. A recorded turn
+// needs no new MCP call. A start whose reply was lost reuses its request ID.
+func (e *Executor) Resume(ctx context.Context, task string, report func(runnerapi.SessionReport)) error {
+	return e.attach(ctx, task, nil, report)
+}
+
+func (e *Executor) attach(ctx context.Context, task string, offer *runnerapi.Offer, report func(runnerapi.SessionReport)) error {
+	if task == "" || report == nil {
+		return errors.New("platform task and report callback required")
+	}
+	if err := ctx.Err(); err != nil {
+		return err
+	}
+	ctx, stop := context.WithCancelCause(ctx)
+	s := &live{ready: make(chan struct{}), stop: stop}
+	e.mu.Lock()
+	if e.active[task] != nil {
+		e.mu.Unlock()
+		stop(nil)
+		return errors.New("task already has an active platform session")
+	}
+	e.active[task] = s
+	e.mu.Unlock()
+
+	r, first, err := e.open(ctx, task, offer)
+	s.ref, s.startErr = r.Turn, err
+	close(s.ready)
+	if err != nil {
+		stop(nil)
+		e.forget(task, s)
+		return err
+	}
+	go e.watch(ctx, s, r, first, report)
+	return nil
+}
+
+func (e *Executor) open(ctx context.Context, task string, offer *runnerapi.Offer) (record, observation, error) {
+	r, err := e.load(task)
+	fresh := offer != nil && (errors.Is(err, os.ErrNotExist) || err == nil && r.Ended)
+	if fresh {
+		p, ok := e.profiles[[3]string{offer.Harness, offer.Subscription, offer.Provider}]
+		if !ok {
+			return record{}, observation{}, errors.New("no platform profile for offered harness, subscription and provider")
+		}
+		message, err := e.message(ctx, *offer)
+		if err != nil {
+			return record{}, observation{}, err
+		}
+		r = record{Task: task, Organization: e.config.Organization, Agent: p.Agent, Workspace: p.Workspace, Message: message, RequestID: rand.Text()}
+		if err := e.save(r); err != nil {
+			return r, observation{}, err
+		}
+	} else if err != nil {
+		return r, observation{}, err
+	}
+	if r.Turn != nil {
+		return r, observation{}, nil
+	}
+	if r.Refused {
+		// A previous ambiguous start may already exist. Only a newly
+		// accepted offer can authorize another attempt with the same key.
+		if offer == nil {
+			return r, observation{}, ErrRefused
+		}
+		r.Refused = false
+		if err := e.save(r); err != nil {
+			return r, observation{}, err
+		}
+	}
+	ref, first, err := e.startTurn(ctx, r)
+	if errors.Is(err, ErrRefused) {
+		if fresh {
+			e.remove(r)
+		} else {
+			r.Refused = true
+			err = errors.Join(err, e.save(r))
+		}
+	}
+	if err != nil {
+		return r, observation{}, err
+	}
+	r.Turn, r.Message = ref, ""
+	return r, first, e.save(r)
+}
+
+func (e *Executor) forget(task string, s *live) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.active[task] == s {
+		delete(e.active, task)
+	}
+}
+
+func (e *Executor) remove(r record) {
+	if err := os.Remove(e.path(r.Task)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		slog.Error("remove platform session record", "task", r.Task, "error", err)
+	}
+}
+
+func (e *Executor) watch(ctx context.Context, s *live, r record, first observation, report func(runnerapi.SessionReport)) {
+	defer s.stop(nil)
+	base := runnerapi.SessionReport{Task: r.Task, Phase: api.SessionRunning, Progress: api.Progress{Turns: 1},
+		Transcript: api.Transcript{Location: "kagent://" + r.Turn.Tenant + "/sessions/" + url.PathEscape(r.Turn.Session)}}
+	report(base)
+	o, err := e.follow(ctx, *r.Turn, first)
+	if stopped, ok := errors.AsType[*observedStop](context.Cause(ctx)); ok {
+		o, err = stopped.outcome, nil
+	} else if ctx.Err() != nil {
+		e.forget(r.Task, s)
+		return
+	}
+	if err != nil {
+		e.forget(r.Task, s)
+		base.Phase, base.Reason = api.SessionFailed, "follow A2A turn: "+err.Error()
+		report(base)
+		return // The remote turn may still be live. Keep its identity for recovery.
+	}
+	r.Ended = true
+	if err := e.save(r); err != nil {
+		slog.Error("record settled platform turn", "task", r.Task, "error", err)
+	}
+	e.forget(r.Task, s)
+	report(o.outcome(base))
+
+	// A new placement can start from inside the reporting callback. Never
+	// unlink its intent when retiring this placement's receipt.
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.active[r.Task] == nil {
+		if current, err := e.load(r.Task); err == nil && current.RequestID == r.RequestID {
+			e.remove(r)
+		}
+	}
+}
+
+type observedStop struct{ outcome observation }
+
+func (o *observedStop) Error() string { return o.outcome.state.String() }
+
+// Cancel leaves the conversation in kagent. A terminal CancelTask reply or
+// subscription event is evidence of the outcome, including a completion that
+// raced cancellation.
+func (e *Executor) Cancel(ctx context.Context, task string) error {
+	e.mu.Lock()
+	s := e.active[task]
+	e.mu.Unlock()
+	var ref *turnRef
+	if s != nil {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-s.ready:
+		}
+		if s.ref == nil {
+			return s.startErr
+		}
+		ref = s.ref
+	} else {
+		r, err := e.load(task)
+		if errors.Is(err, os.ErrNotExist) || err == nil && r.Ended {
+			return nil
+		}
+		if err != nil {
+			return err
+		}
+		if r.Turn == nil {
+			return errors.New("resume the pending platform start before canceling")
+		}
+		ref = r.Turn
+	}
+	cancelled, err := e.config.A2A.CancelTask(versioned(ctx), &pb.CancelTaskRequest{Tenant: ref.Tenant, Id: ref.ID})
+	var o observation
+	if status.Code(err) == codes.FailedPrecondition {
+		// A turn that finished concurrently can no longer be canceled.
+		stored, readErr := e.recorded(ctx, *ref)
+		if readErr != nil || stored.phase() == "" {
+			return errors.Join(err, readErr)
+		}
+		o = stored
+	} else if err != nil {
+		return fmt.Errorf("cancel A2A turn: %w", err)
+	} else {
+		if err := ref.check(cancelled.GetId(), cancelled.GetContextId()); err != nil {
+			return err
+		}
+		o = fromTask(cancelled)
+	}
+	if s != nil && o.phase() != "" {
+		s.stop(&observedStop{outcome: o})
+	}
+	return nil
+}

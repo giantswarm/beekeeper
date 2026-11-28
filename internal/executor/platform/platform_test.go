@@ -1,0 +1,501 @@
+package platform
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	pb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
+	"github.com/mark3labs/mcp-go/client"
+	"github.com/mark3labs/mcp-go/client/transport"
+	"github.com/mark3labs/mcp-go/mcp"
+	"github.com/mark3labs/mcp-go/server"
+	"google.golang.org/grpc"
+	"google.golang.org/grpc/codes"
+	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/status"
+	"google.golang.org/grpc/test/bufconn"
+
+	api "github.com/giantswarm/beekeeper/api/v1alpha1"
+	"github.com/giantswarm/beekeeper/pkg/runnerapi"
+)
+
+const (
+	org           = "example"
+	agent         = "builder"
+	workspace     = "source"
+	tenant        = "org-example/builder"
+	sessionID     = "session-1"
+	turnID        = "turn-1"
+	taskName      = "t-offered"
+	grantValue    = "fixture-workspace-grant"
+	workspaceArg  = "workspace"
+	subscribeStep = "subscribe"
+	working       = pb.TaskState_TASK_STATE_WORKING
+	complete      = pb.TaskState_TASK_STATE_COMPLETED
+	cancelled     = pb.TaskState_TASK_STATE_CANCELED
+	failed        = pb.TaskState_TASK_STATE_FAILED
+)
+
+var offer = runnerapi.Offer{Task: taskName, Kind: "build", Harness: "h", Subscription: "s", Provider: "p", Context: "context-ref"}
+
+// Each MCP fixture has its own TLS client and audience-specific credential.
+func manager(t *testing.T, tool string, handler server.ToolHandlerFunc) ToolCaller {
+	t.Helper()
+	srv := server.NewMCPServer(tool, "1")
+	srv.AddTool(mcp.NewTool(tool), handler)
+	handlerHTTP := server.NewStreamableHTTPServer(srv)
+	bearer := "Bearer fixture-" + tool
+	httpServer := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("Authorization") != bearer {
+			http.Error(w, "wrong fixture credential", http.StatusForbidden)
+			return
+		}
+		handlerHTTP.ServeHTTP(w, r)
+	}))
+	t.Cleanup(httpServer.Close)
+	c, err := client.NewStreamableHttpClient(httpServer.URL, transport.WithHTTPBasicClient(httpServer.Client()),
+		transport.WithHTTPHeaders(map[string]string{"Authorization": bearer}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Start(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.Close() })
+	var init mcp.InitializeRequest
+	init.Params.ProtocolVersion = "2025-11-25"
+	init.Params.ClientInfo = mcp.Implementation{Name: "test", Version: "1"}
+	if _, err := c.Initialize(t.Context(), init); err != nil {
+		t.Fatal(err)
+	}
+	return c
+}
+
+type edge struct {
+	pb.UnimplementedA2AServiceServer
+	firstMessage  string
+	mu            sync.Mutex
+	state         pb.TaskState
+	reply         string
+	changed       chan struct{}
+	subscribed    chan struct{}
+	disconnected  chan struct{}
+	ackOnly       bool
+	dropOnce      atomic.Bool
+	deny          bool
+	gets, cancels atomic.Int32
+}
+
+func (f *edge) snapshot() *pb.Task {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return &pb.Task{Id: turnID, ContextId: sessionID, Status: &pb.TaskStatus{State: f.state, Message: &pb.Message{
+		Parts: []*pb.Part{{Content: &pb.Part_Text{Text: f.reply}}}}}}
+}
+
+func (f *edge) finish(state pb.TaskState, reply string) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.state, f.reply = state, reply
+	close(f.changed)
+}
+
+func checkCall(ctx context.Context, route, id string) error {
+	md, _ := metadata.FromIncomingContext(ctx)
+	if !slices.Equal(md.Get("authorization"), []string{"Bearer fixture-a2a"}) || !slices.Equal(md.Get("a2a-version"), []string{"1.0"}) || route != tenant || id != turnID {
+		return status.Error(codes.PermissionDenied, "wrong identity, version or turn")
+	}
+	return nil
+}
+
+func (f *edge) SubscribeToTask(req *pb.SubscribeToTaskRequest, stream grpc.ServerStreamingServer[pb.StreamResponse]) error {
+	ctx := stream.Context()
+	if err := checkCall(ctx, req.GetTenant(), req.GetId()); err != nil {
+		return err
+	}
+	if f.dropOnce.Swap(false) {
+		return nil
+	} // Clean EOF before a terminal event.
+	if f.deny {
+		return status.Error(codes.PermissionDenied, "policy refusal")
+	}
+	if f.snapshot().GetStatus().GetState() != working {
+		return status.Error(codes.FailedPrecondition, "already settled")
+	}
+	f.subscribed <- struct{}{}
+	defer func() { f.disconnected <- struct{}{} }()
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-f.changed:
+		task := f.snapshot()
+		return stream.Send(&pb.StreamResponse{Payload: &pb.StreamResponse_StatusUpdate{StatusUpdate: &pb.TaskStatusUpdateEvent{
+			TaskId: task.Id, ContextId: task.ContextId, Status: task.Status}}})
+	}
+}
+
+func (f *edge) GetTask(ctx context.Context, req *pb.GetTaskRequest) (*pb.Task, error) {
+	f.gets.Add(1)
+	if err := checkCall(ctx, req.GetTenant(), req.GetId()); err != nil {
+		return nil, err
+	}
+	task := f.snapshot()
+	if req.HistoryLength == nil || *req.HistoryLength != 0 {
+		f.mu.Lock()
+		task.History = []*pb.Message{{Role: pb.Role_ROLE_USER, Parts: []*pb.Part{{Content: &pb.Part_Text{Text: f.firstMessage}}}}}
+		f.mu.Unlock()
+	}
+	return task, nil
+}
+
+func (f *edge) CancelTask(ctx context.Context, req *pb.CancelTaskRequest) (*pb.Task, error) {
+	if err := checkCall(ctx, req.GetTenant(), req.GetId()); err != nil {
+		return nil, err
+	}
+	f.cancels.Add(1)
+	if f.ackOnly {
+		return f.snapshot(), nil
+	}
+	f.finish(cancelled, "operator requested cancellation")
+	return f.snapshot(), nil
+}
+
+type lab struct {
+	cfg      Config
+	edge     *edge
+	mu       sync.Mutex
+	requests []string
+}
+
+func newLab(t *testing.T) *lab {
+	t.Helper()
+	f := &edge{state: working, changed: make(chan struct{}), subscribed: make(chan struct{}, 4), disconnected: make(chan struct{}, 4)}
+	ln := bufconn.Listen(1024 * 1024)
+	srv := grpc.NewServer()
+	pb.RegisterA2AServiceServer(srv, f)
+	go func() { _ = srv.Serve(ln) }()
+	t.Cleanup(srv.Stop)
+	conn, err := grpc.NewClient("passthrough:///edge", grpc.WithTransportCredentials(insecure.NewCredentials()),
+		grpc.WithContextDialer(func(ctx context.Context, _ string) (net.Conn, error) { return ln.DialContext(ctx) }))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	l := &lab{edge: f}
+	l.cfg = Config{Organization: org, StateDir: filepath.Join(t.TempDir(), "state"), Profiles: []Profile{{offer.Harness, offer.Subscription, offer.Provider, agent, workspace}},
+		A2A: pb.NewA2AServiceClient(conn), ResolveContext: func(_ context.Context, ref string) (json.RawMessage, error) {
+			if ref != offer.Context {
+				return nil, errors.New("unexpected bundle")
+			}
+			return json.RawMessage(`{"description":"fixture bundle"}`), nil
+		}}
+	l.cfg.WorkspaceManager = manager(t, "authorize_workspace", func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if req.GetString(workspaceArg, "") != workspace {
+			return mcp.NewToolResultError("forbidden: wrong workspace"), nil
+		}
+		return mcp.NewToolResultStructured(map[string]string{"outcome": "granted", workspaceArg: workspace, "grant": grantValue}, "granted"), nil
+	})
+	l.cfg.AgentManager = manager(t, "start_session", func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if req.GetString("organization", "") != org || req.GetString("name", "") != agent || req.GetString("workspaceGrant", "") != grantValue ||
+			req.GetString("sessionName", "") != taskName || !strings.Contains(req.GetString("message", ""), "fixture bundle") || req.GetString("requestId", "") == "" {
+			return mcp.NewToolResultError("invalid start"), nil
+		}
+		f.mu.Lock()
+		f.firstMessage = req.GetString("message", "")
+		f.mu.Unlock()
+		l.mu.Lock()
+		l.requests = append(l.requests, req.GetString("requestId", ""))
+		l.mu.Unlock()
+		// agent-manager's success is JSON in the first text content block.
+		return mcp.NewToolResultText(`{"organization":"example","workspace":"org-example/source","session":{"id":"session-1","agent":{"namespace":"org-example","name":"builder"},"state":"RUNTIME_STATE_READY"},"turn":{"task":{"id":"turn-1","contextId":"session-1","status":{"state":"TASK_STATE_WORKING"}}}}`), nil
+	})
+	return l
+}
+
+func makeExecutor(t *testing.T, cfg Config) *Executor {
+	t.Helper()
+	e, err := New(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return e
+}
+
+func caller(ctx context.Context) context.Context {
+	return metadata.NewOutgoingContext(ctx, metadata.Pairs("authorization", "Bearer fixture-a2a"))
+}
+
+func receive[T any](t *testing.T, ch <-chan T) T {
+	t.Helper()
+	select {
+	case v := <-ch:
+		return v
+	case <-time.After(5 * time.Second):
+		t.Fatal("timed out waiting for executor")
+	}
+	var zero T
+	return zero
+}
+
+func TestTurnLifecycle(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		state pb.TaskState
+		phase api.SessionPhase
+		reply string
+	}{
+		{"completed", complete, api.SessionSucceeded, `{"summary":"done","commits":["abc"]}`},
+		{"failed", failed, api.SessionFailed, "model unavailable"},
+		{"rejected", pb.TaskState_TASK_STATE_REJECTED, api.SessionFailed, "declined"},
+		{"input", pb.TaskState_TASK_STATE_INPUT_REQUIRED, api.SessionFailed, "need input"},
+		{"auth", pb.TaskState_TASK_STATE_AUTH_REQUIRED, api.SessionFailed, "need authorization"},
+		{"cancel", cancelled, api.SessionCanceled, "operator requested cancellation"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLab(t)
+			e := makeExecutor(t, l.cfg)
+			ctx := caller(t.Context())
+			reports := make(chan runnerapi.SessionReport, 4)
+			if err := e.Start(ctx, offer, func(r runnerapi.SessionReport) { reports <- r }); err != nil {
+				t.Fatal(err)
+			}
+			start := receive(t, reports)
+			if start.Task != taskName || start.Phase != api.SessionRunning || start.Progress.Turns != 1 || start.Transcript.Location != "kagent://org-example/builder/sessions/session-1" {
+				t.Fatalf("running report: %+v", start)
+			}
+			receive(t, l.edge.subscribed)
+			if tc.state == cancelled {
+				if err := e.Cancel(ctx, taskName); err != nil {
+					t.Fatal(err)
+				}
+				if l.edge.cancels.Load() != 1 {
+					t.Fatal("missing CancelTask")
+				}
+			} else {
+				l.edge.finish(tc.state, tc.reply)
+			}
+			end := receive(t, reports)
+			if end.Phase != tc.phase || end.Transcript != start.Transcript {
+				t.Fatalf("terminal report: %+v", end)
+			}
+			if tc.state == complete {
+				if end.Result == nil || end.Result.Summary != "done" || !slices.Equal(end.Result.Commits, []string{"abc"}) {
+					t.Fatalf("result: %+v", end.Result)
+				}
+			} else if !strings.Contains(end.Reason, tc.reply) {
+				t.Errorf("reason: %s", end.Reason)
+			}
+			// Read the exact retained turn after cancellation.
+			stored, err := l.cfg.A2A.GetTask(versioned(ctx), &pb.GetTaskRequest{Tenant: tenant, Id: turnID})
+			if err != nil || stored.GetStatus().GetState() != tc.state || len(stored.GetHistory()) != 1 || !strings.Contains(partsText(stored.History[0].GetParts()), "fixture bundle") {
+				t.Fatalf("transcript unavailable after %s: %v", tc.name, err)
+			}
+		})
+	}
+}
+
+func TestResumeSettledTurn(t *testing.T) {
+	l := newLab(t)
+	e := makeExecutor(t, l.cfg)
+	ctx, detach := context.WithCancel(caller(t.Context()))
+	reports := make(chan runnerapi.SessionReport, 4)
+	if err := e.Start(ctx, offer, func(r runnerapi.SessionReport) { reports <- r }); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, reports)
+	receive(t, l.edge.subscribed)
+	detach()
+	receive(t, l.edge.disconnected)
+	if l.edge.cancels.Load() != 0 {
+		t.Fatal("shutdown canceled the remote turn")
+	}
+	l.edge.finish(failed, "failed while disconnected")
+	restarted := makeExecutor(t, l.cfg)
+	pending, err := restarted.Pending()
+	if err != nil || !slices.Equal(pending, []string{taskName}) {
+		t.Fatalf("pending %v, %v", pending, err)
+	}
+	data, err := os.ReadFile(restarted.path(taskName)) // #nosec G304 -- fixture file.
+	if err != nil || strings.Contains(string(data), grantValue) || strings.Contains(string(data), "fixture bundle") {
+		t.Fatal("unexpected durable record")
+	}
+	if err := restarted.Resume(caller(t.Context()), taskName, func(r runnerapi.SessionReport) { reports <- r }); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, reports)
+	end := receive(t, reports)
+	if end.Phase != api.SessionFailed || !strings.Contains(end.Reason, "failed while disconnected") || l.edge.gets.Load() != 1 || len(l.requests) != 1 {
+		t.Fatalf("recovered report: %+v", end)
+	}
+}
+
+type toolFunc func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error)
+
+func (f toolFunc) CallTool(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	return f(ctx, r)
+}
+
+func TestRecoverLostStartReply(t *testing.T) {
+	l := newLab(t)
+	cfg := l.cfg
+	cfg.AgentManager = toolFunc(func(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		_, err := l.cfg.AgentManager.CallTool(ctx, r)
+		if err != nil {
+			return nil, err
+		}
+		return nil, errors.New("connection dropped after start")
+	})
+	e := makeExecutor(t, cfg)
+	ctx := caller(t.Context())
+	if err := e.Start(ctx, offer, func(runnerapi.SessionReport) {}); err == nil {
+		t.Fatal("lost reply accepted")
+	}
+	e = makeExecutor(t, l.cfg)
+	reports := make(chan runnerapi.SessionReport, 3)
+	if err := e.Resume(ctx, taskName, func(r runnerapi.SessionReport) { reports <- r }); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, reports)
+	receive(t, l.edge.subscribed)
+	if len(l.requests) != 2 || l.requests[0] != l.requests[1] {
+		t.Fatal("start replay changed request ID")
+	}
+	l.edge.finish(complete, "recovered")
+	if end := receive(t, reports); end.Phase != api.SessionSucceeded {
+		t.Fatal(end)
+	}
+}
+
+func TestPolicyRefusal(t *testing.T) {
+	for _, where := range []string{workspaceArg, "manager", subscribeStep} {
+		t.Run(where, func(t *testing.T) {
+			l := newLab(t)
+			var calls atomic.Int32
+			refuse := toolFunc(func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+				calls.Add(1)
+				return mcp.NewToolResultError("forbidden: caller cannot start sessions"), nil
+			})
+			switch where {
+			case workspaceArg:
+				l.cfg.WorkspaceManager = refuse
+			case "manager":
+				l.cfg.AgentManager = refuse
+			case subscribeStep:
+				l.edge.deny = true
+			}
+			e := makeExecutor(t, l.cfg)
+			reports := make(chan runnerapi.SessionReport, 3)
+			err := e.Start(caller(t.Context()), offer, func(r runnerapi.SessionReport) { reports <- r })
+			if where == subscribeStep {
+				if err != nil {
+					t.Fatal(err)
+				}
+				receive(t, reports)
+				if end := receive(t, reports); end.Phase != api.SessionFailed || !strings.Contains(end.Reason, "policy refusal") || l.edge.gets.Load() != 0 {
+					t.Fatal(end)
+				}
+			} else {
+				if !errors.Is(err, ErrRefused) || calls.Load() != 1 || len(l.requests) != 0 {
+					t.Fatalf("refusal: %v", err)
+				}
+				if pending, err := e.Pending(); err != nil || len(pending) != 0 {
+					t.Fatalf("refusal pending: %v %v", pending, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCancelWaitsForRemoteOutcome(t *testing.T) {
+	l := newLab(t)
+	l.edge.ackOnly = true
+	e := makeExecutor(t, l.cfg)
+	ctx := caller(t.Context())
+	reports := make(chan runnerapi.SessionReport, 3)
+	report := func(r runnerapi.SessionReport) { reports <- r }
+	if err := e.Start(ctx, offer, report); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, reports)
+	receive(t, l.edge.subscribed)
+	if err := e.Start(ctx, offer, report); err == nil {
+		t.Fatal("duplicate live start")
+	}
+	if err := e.Cancel(ctx, taskName); err != nil {
+		t.Fatal(err)
+	}
+	l.edge.finish(complete, "finished before cancellation")
+	if end := receive(t, reports); end.Phase != api.SessionSucceeded {
+		t.Fatalf("reported cancellation without observing it: %+v", end)
+	}
+}
+
+func TestReconnectActiveTurn(t *testing.T) {
+	l := newLab(t)
+	l.edge.dropOnce.Store(true)
+	e := makeExecutor(t, l.cfg)
+	reports := make(chan runnerapi.SessionReport, 3)
+	if err := e.Start(caller(t.Context()), offer, func(r runnerapi.SessionReport) { reports <- r }); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, reports)
+	receive(t, l.edge.subscribed)
+	l.edge.finish(complete, "after reconnect")
+	if end := receive(t, reports); end.Phase != api.SessionSucceeded || l.edge.gets.Load() != 1 || len(l.requests) != 1 {
+		t.Fatal(end)
+	}
+}
+
+func TestRefusedReplayPreservesRequestID(t *testing.T) {
+	l := newLab(t)
+	cfg := l.cfg
+	var id string
+	cfg.AgentManager = toolFunc(func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		id = req.GetString("requestId", "")
+		return nil, io.ErrUnexpectedEOF
+	})
+	ctx := caller(t.Context())
+	discard := func(runnerapi.SessionReport) {}
+	if err := makeExecutor(t, cfg).Start(ctx, offer, discard); !errors.Is(err, io.ErrUnexpectedEOF) {
+		t.Fatal(err)
+	}
+	cfg.AgentManager = toolFunc(func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		return mcp.NewToolResultError("forbidden: access revoked"), nil
+	})
+	e := makeExecutor(t, cfg)
+	if err := e.Resume(ctx, taskName, discard); !errors.Is(err, ErrRefused) {
+		t.Fatal(err)
+	}
+	if pending, err := e.Pending(); err != nil || len(pending) != 0 {
+		t.Fatalf("refused replay pending: %v, %v", pending, err)
+	}
+	e = makeExecutor(t, l.cfg)
+	if err := e.Resume(ctx, taskName, discard); !errors.Is(err, ErrRefused) {
+		t.Fatal(err)
+	}
+	reports := make(chan runnerapi.SessionReport, 3)
+	if err := e.Start(ctx, offer, func(r runnerapi.SessionReport) { reports <- r }); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, reports)
+	receive(t, l.edge.subscribed)
+	if !slices.Equal(l.requests, []string{id}) {
+		t.Fatal("replayed an uncertain start with a different key")
+	}
+	l.edge.finish(complete, "recovered")
+	receive(t, reports)
+}
