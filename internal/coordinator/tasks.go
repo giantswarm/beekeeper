@@ -118,7 +118,7 @@ func (c *Coordinator) Cancel(ctx context.Context, caller auth.Caller, handle, re
 	}
 	t := c.tasks[key{ns, handle}]
 	if t == nil {
-		return TaskRef{}, fmt.Errorf("%w: no task %s", ErrNotFound, handle)
+		return TaskRef{}, c.unknownTask(OpCancelTask, caller, handle)
 	}
 	if t.obj.Status.Phase.Ended() {
 		return ref(t), nil
@@ -235,7 +235,7 @@ func (c *Coordinator) Task(_ context.Context, caller auth.Caller, handle string)
 	}
 	t := c.tasks[key{ns, handle}]
 	if t == nil {
-		return TaskView{}, fmt.Errorf("%w: no task %s", ErrNotFound, handle)
+		return TaskView{}, c.unknownTask(OpTask, caller, handle)
 	}
 	return c.view(t, c.clock.Now()), nil
 }

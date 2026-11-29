@@ -19,7 +19,9 @@ selects its organization. A person connecting through muster uses a token
 exchanged for Beekeeper's audience. Beekeeper checks namespace membership
 with a SubjectAccessReview. A member calling a principal-only tool receives
 an MCP error. The refusal increments `beekeeper_refusals_total` and produces
-an `[AUDIT]` log entry with the tool name and caller.
+an `[AUDIT]` log entry with the tool name and caller. A principal naming a
+handle its organization doesn't have gets `not found`, whether or not another
+organization has it, and is counted and audited with reason `not_found`.
 
 Supply the offer's key as `arguments.key` or in the call's
 `params._meta["giantswarm.io/idempotency-key"]`. If supplied in both places,

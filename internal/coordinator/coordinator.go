@@ -379,7 +379,17 @@ func (c *Coordinator) organization(namespace string) string {
 
 // refuse logs and counts a refused call and returns its error.
 func (c *Coordinator) refuse(op, reason string, caller auth.Caller, format string, args ...any) error {
-	err := fmt.Errorf("%w: "+format, append([]any{ErrForbidden}, args...)...)
+	return c.audit(op, reason, caller, fmt.Errorf("%w: "+format, append([]any{ErrForbidden}, args...)...))
+}
+
+// unknownTask logs and counts a principal naming a handle its organization
+// doesn't have. The answer is the same whether another organization has the
+// handle or none does, so guessing is visible without becoming an oracle.
+func (c *Coordinator) unknownTask(op string, caller auth.Caller, handle string) error {
+	return c.audit(op, "not_found", caller, fmt.Errorf("%w: no task %s", ErrNotFound, handle))
+}
+
+func (c *Coordinator) audit(op, reason string, caller auth.Caller, err error) error {
 	c.m.Refusals.WithLabelValues(op, reason).Inc()
 	c.log.Warn("[AUDIT] refused", "action", op, "outcome", "failure", "reason", reason, "subject", caller.Subject, "detail", err.Error())
 	return err
