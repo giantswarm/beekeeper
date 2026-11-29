@@ -1,0 +1,66 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"log/slog"
+	"os"
+	"os/signal"
+	"syscall"
+	"time"
+
+	"github.com/giantswarm/beekeeper/internal/executor"
+	"github.com/giantswarm/beekeeper/internal/executor/fake"
+	"github.com/giantswarm/beekeeper/internal/runner"
+)
+
+// Factories are wired by the runner host. A local or platform factory can
+// close over its host-authenticated clients (including per-service
+// audiences). The runner key and the organization's principal are never
+// executor credentials.
+var executorFactories = map[string]func(runner.Config) (executor.Executor, error){
+	"fake": func(runner.Config) (executor.Executor, error) { return fake.New(time.Second), nil },
+}
+
+func runRunner(args []string, stderr io.Writer) int {
+	fs := flag.NewFlagSet("runner", flag.ContinueOnError)
+	fs.SetOutput(stderr)
+	path := fs.String("config", "", "the runner configuration file (YAML)")
+	name := fs.String("executor", "fake", "session executor (fake)")
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return 0
+		}
+		return 2
+	}
+	if *path == "" || fs.NArg() != 0 {
+		_, _ = fmt.Fprintln(stderr, "runner takes --config <file> and an optional --executor <name>")
+		return 2
+	}
+	newExecutor := executorFactories[*name]
+	if newExecutor == nil {
+		_, _ = fmt.Fprintf(stderr, "unknown executor %q\n", *name)
+		return 2
+	}
+	cfg, err := runner.Load(*path)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "configuration %s: %v\n", *path, err)
+		return 1
+	}
+	exec, err := newExecutor(cfg)
+	if err != nil {
+		_, _ = fmt.Fprintf(stderr, "executor %s: %v\n", *name, err)
+		return 1
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	log := slog.New(slog.NewTextHandler(stderr, nil))
+	if err := runner.Run(ctx, cfg, exec, log); err != nil {
+		log.Error("beekeeper runner stopped", "error", err)
+		return 1
+	}
+	return 0
+}
