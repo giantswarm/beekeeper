@@ -25,8 +25,9 @@ import (
 // audiences). The runner key and the organization's principal are never
 // executor credentials.
 var executorFactories = map[string]func(runner.Config) (executor.Executor, error){
-	"fake":  func(runner.Config) (executor.Executor, error) { return fake.New(time.Second), nil },
-	"local": newLocalExecutor,
+	"fake":     func(runner.Config) (executor.Executor, error) { return fake.New(time.Second), nil },
+	"local":    newLocalExecutor,
+	"platform": newPlatformExecutor,
 }
 
 func decodeExecutorConfig(cfg runner.Config, out any) error {
@@ -55,7 +56,7 @@ func runRunner(args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("runner", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	path := fs.String("config", "", "the runner configuration file (YAML)")
-	name := fs.String("executor", "fake", "session executor (fake, local)")
+	name := fs.String("executor", "fake", "session executor (fake, local, platform)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0
@@ -80,6 +81,9 @@ func runRunner(args []string, stderr io.Writer) int {
 	if err != nil {
 		_, _ = fmt.Fprintf(stderr, "executor %s: %v\n", *name, err)
 		return 1
+	}
+	if closer, ok := exec.(io.Closer); ok {
+		defer func() { _ = closer.Close() }()
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()

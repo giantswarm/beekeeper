@@ -26,6 +26,38 @@ for this release and is intended for testing placement.
 Use `--executor local` to run sessions on the host's Docker Engine.
 See the [local executor configuration](local-executor.md#host-setup).
 
+Use `--executor platform` to start sessions through agent-manager and follow
+their turns over A2A. The runner host supplies the organization, private state
+directory and one profile per advertised harness, subscription and provider.
+For example, add this block to the runner configuration.
+
+```yaml
+executorConfig:
+  organization: example
+  stateDir: /var/lib/beekeeper/platform
+  profiles:
+    - harness: codex
+      subscription: codex-work
+      provider: openai
+      agent: builder
+      workspace: source
+  agentManager:
+    url: https://agent-manager.example.org/mcp
+    tokenFile: /run/beekeeper/agent-manager.token
+  workspaceManager:
+    url: https://workspace-manager.example.org/mcp
+    tokenFile: /run/beekeeper/workspace-manager.token
+  a2a:
+    url: https://a2a.example.org:443
+    tokenFile: /run/beekeeper/a2a.token
+```
+
+Each service uses TLS with the system trust store. Supply a host token for
+each service's audience. The runner reads its file on each request or RPC, so
+the host can rotate tokens while the runner is active. The state directory and
+service token paths must be absolute. Offers with context references use the
+same top-level `contextFiles` map as the local executor.
+
 ## Git access
 
 `git.access` sets the git power the runner lends its sessions. It is `none`
