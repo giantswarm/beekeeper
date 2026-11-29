@@ -30,6 +30,7 @@ import (
 	"google.golang.org/grpc/test/bufconn"
 
 	api "github.com/giantswarm/beekeeper/api/v1alpha1"
+	"github.com/giantswarm/beekeeper/internal/executor"
 	"github.com/giantswarm/beekeeper/pkg/runnerapi"
 )
 
@@ -179,6 +180,9 @@ type lab struct {
 	edge     *edge
 	mu       sync.Mutex
 	requests []string
+	// starts holds each start_session call's arguments.
+	starts         []map[string]any
+	authorizations atomic.Int32
 }
 
 func newLab(t *testing.T) *lab {
@@ -197,20 +201,29 @@ func newLab(t *testing.T) *lab {
 	t.Cleanup(func() { _ = conn.Close() })
 	l := &lab{edge: f}
 	l.cfg = Config{Organization: org, StateDir: filepath.Join(t.TempDir(), "state"), Profiles: []Profile{{offer.Harness, offer.Subscription, offer.Provider, agent, workspace}},
-		A2A: pb.NewA2AServiceClient(conn), ResolveContext: func(_ context.Context, ref string) (json.RawMessage, error) {
+		GitAccess: executor.GitWrite, A2A: pb.NewA2AServiceClient(conn), ResolveContext: func(_ context.Context, ref string) (json.RawMessage, error) {
 			if ref != offer.Context {
 				return nil, errors.New("unexpected bundle")
 			}
 			return json.RawMessage(`{"description":"fixture bundle"}`), nil
 		}}
 	l.cfg.WorkspaceManager = manager(t, "authorize_workspace", func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		l.authorizations.Add(1)
 		if req.GetString(workspaceArg, "") != workspace {
 			return mcp.NewToolResultError("forbidden: wrong workspace"), nil
 		}
 		return mcp.NewToolResultStructured(map[string]string{"outcome": "granted", workspaceArg: workspace, "grant": grantValue}, "granted"), nil
 	})
 	l.cfg.AgentManager = manager(t, "start_session", func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-		if req.GetString("organization", "") != org || req.GetString("name", "") != agent || req.GetString("workspaceGrant", "") != grantValue ||
+		// agent-manager answers the granted workspace, or none under noWorkspace.
+		var answered string
+		switch grant, none := req.GetString("workspaceGrant", ""), req.GetBool("noWorkspace", false); {
+		case grant == grantValue && !none:
+			answered = `"workspace":"org-example/source",`
+		case grant != "" || !none:
+			return mcp.NewToolResultError("invalid workspace"), nil
+		}
+		if req.GetString("organization", "") != org || req.GetString("name", "") != agent ||
 			req.GetString("sessionName", "") != taskName || !strings.Contains(req.GetString("message", ""), "fixture bundle") || req.GetString("requestId", "") == "" {
 			return mcp.NewToolResultError("invalid start"), nil
 		}
@@ -219,9 +232,10 @@ func newLab(t *testing.T) *lab {
 		f.mu.Unlock()
 		l.mu.Lock()
 		l.requests = append(l.requests, req.GetString("requestId", ""))
+		l.starts = append(l.starts, req.GetArguments())
 		l.mu.Unlock()
 		// agent-manager's success is JSON in the first text content block.
-		return mcp.NewToolResultText(`{"organization":"example","workspace":"org-example/source","session":{"id":"session-1","agent":{"namespace":"org-example","name":"builder"},"state":"RUNTIME_STATE_READY"},"turn":{"task":{"id":"turn-1","contextId":"session-1","status":{"state":"TASK_STATE_WORKING"}}}}`), nil
+		return mcp.NewToolResultText(`{"organization":"example",` + answered + `"session":{"id":"session-1","agent":{"namespace":"org-example","name":"builder"},"state":"RUNTIME_STATE_READY"},"turn":{"task":{"id":"turn-1","contextId":"session-1","status":{"state":"TASK_STATE_WORKING"}}}}`), nil
 	})
 	return l
 }
@@ -305,6 +319,59 @@ func TestTurnLifecycle(t *testing.T) {
 				t.Fatalf("transcript unavailable after %s: %v", tc.name, err)
 			}
 		})
+	}
+}
+
+// Under none the session starts without a workspace: no authorization, no
+// grant, and noWorkspace so that agent-manager does not fall back to the
+// agent's default workspace. read and write pass the workspace grant.
+func TestGitAccessWorkspaceGrant(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		access  executor.GitAccess
+		granted bool
+	}{
+		{"default", "", false},
+		{"none", executor.GitNone, false},
+		{"read", executor.GitRead, true},
+		{"write", executor.GitWrite, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLab(t)
+			l.cfg.GitAccess = tc.access
+			e := makeExecutor(t, l.cfg)
+			reports := make(chan runnerapi.SessionReport, 2)
+			if err := e.Start(caller(t.Context()), offer, func(r runnerapi.SessionReport) { reports <- r }); err != nil {
+				t.Fatal(err)
+			}
+			receive(t, reports)
+			receive(t, l.edge.subscribed)
+			l.mu.Lock()
+			args := l.starts[0]
+			l.mu.Unlock()
+			grant, hasGrant := args["workspaceGrant"]
+			_, hasNoWorkspace := args["noWorkspace"]
+			authorizations := l.authorizations.Load()
+			if tc.granted {
+				if grant != grantValue || hasNoWorkspace || authorizations != 1 {
+					t.Fatalf("granted start: grant %v, noWorkspace %v, authorizations %d", hasGrant, args["noWorkspace"], authorizations)
+				}
+			} else if hasGrant || args["noWorkspace"] != true || authorizations != 0 {
+				t.Fatalf("start without workspace: grant %v, noWorkspace %v, authorizations %d", hasGrant, args["noWorkspace"], authorizations)
+			}
+			l.edge.finish(complete, `{"summary":"done"}`)
+			if end := receive(t, reports); end.Phase != api.SessionSucceeded {
+				t.Fatalf("terminal report: %+v", end)
+			}
+		})
+	}
+}
+
+func TestNewRejectsUnknownGitAccess(t *testing.T) {
+	l := newLab(t)
+	l.cfg.GitAccess = "admin"
+	if _, err := New(l.cfg); err == nil || !strings.Contains(err.Error(), "none, read, write") {
+		t.Fatalf("unknown git access: %v", err)
 	}
 }
 

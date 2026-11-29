@@ -85,18 +85,26 @@ func (e *Executor) message(ctx context.Context, offer runnerapi.Offer) (string, 
 }
 
 func (e *Executor) startTurn(ctx context.Context, r record) (*turnRef, observation, error) {
-	var grant struct {
-		Outcome, Workspace, Grant, Reason string
-	}
-	err := call(ctx, e.config.WorkspaceManager, "authorize_workspace", map[string]any{"workspace": r.Workspace}, &grant)
-	if err != nil {
-		return nil, observation{}, err
-	}
-	if grant.Outcome != "granted" || grant.Grant == "" || grant.Workspace != r.Workspace {
-		return nil, observation{}, fmt.Errorf("%w: workspace authorization %q: %s", ErrRefused, grant.Outcome, grant.Reason)
-	}
-	args := map[string]any{"organization": r.Organization, "name": r.Agent, "workspaceGrant": grant.Grant,
+	args := map[string]any{"organization": r.Organization, "name": r.Agent,
 		"requestId": r.RequestID, "sessionName": r.Task, "message": r.Message}
+	granted := e.config.GitAccess.Authenticated()
+	if granted {
+		var grant struct {
+			Outcome, Workspace, Grant, Reason string
+		}
+		err := call(ctx, e.config.WorkspaceManager, "authorize_workspace", map[string]any{"workspace": r.Workspace}, &grant)
+		if err != nil {
+			return nil, observation{}, err
+		}
+		if grant.Outcome != "granted" || grant.Grant == "" || grant.Workspace != r.Workspace {
+			return nil, observation{}, fmt.Errorf("%w: workspace authorization %q: %s", ErrRefused, grant.Outcome, grant.Reason)
+		}
+		args["workspaceGrant"] = grant.Grant
+	} else {
+		// Without a grant, start_session would start the agent's default
+		// workspace as the caller.
+		args["noWorkspace"] = true
+	}
 	var answer struct {
 		Organization, Workspace string
 		Session                 struct {
@@ -109,7 +117,11 @@ func (e *Executor) startTurn(ctx context.Context, r record) (*turnRef, observati
 		return nil, observation{}, err
 	}
 	session := answer.Session
-	if answer.Organization != r.Organization || session.Agent.Name != r.Agent || session.Agent.Namespace == "" || session.ID == "" || answer.Workspace != session.Agent.Namespace+"/"+r.Workspace {
+	var workspace string
+	if granted {
+		workspace = session.Agent.Namespace + "/" + r.Workspace
+	}
+	if answer.Organization != r.Organization || session.Agent.Name != r.Agent || session.Agent.Namespace == "" || session.ID == "" || answer.Workspace != workspace {
 		return nil, observation{}, errors.New("start_session returned an incomplete or mismatched session")
 	}
 	var event pb.StreamResponse

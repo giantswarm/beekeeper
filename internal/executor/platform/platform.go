@@ -44,6 +44,10 @@ type Config struct {
 	AgentManager, WorkspaceManager ToolCaller
 	A2A                            pb.A2AServiceClient
 	ResolveContext                 func(context.Context, string) (json.RawMessage, error)
+	// GitAccess is the runner's git access. Under none (or empty) sessions
+	// start without a workspace; read and write authorize the profile's
+	// workspace and pass its grant.
+	GitAccess executor.GitAccess
 }
 
 type Executor struct {
@@ -67,6 +71,11 @@ func New(cfg Config) (*Executor, error) {
 	if cfg.Organization == "" || cfg.StateDir == "" || cfg.AgentManager == nil || cfg.WorkspaceManager == nil || cfg.A2A == nil || len(cfg.Profiles) == 0 {
 		return nil, errors.New("platform executor requires an organization, state directory, managers, A2A client and profiles")
 	}
+	access, err := executor.ParseGitAccess(string(cfg.GitAccess))
+	if err != nil {
+		return nil, fmt.Errorf("git access: %w", err)
+	}
+	cfg.GitAccess = access
 	e := &Executor{config: cfg, profiles: make(map[[3]string]Profile), active: make(map[string]*live)}
 	for _, p := range cfg.Profiles {
 		key := [3]string{p.Harness, p.Subscription, p.Provider}

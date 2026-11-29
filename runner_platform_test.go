@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -19,6 +20,7 @@ import (
 	"google.golang.org/grpc"
 
 	api "github.com/giantswarm/beekeeper/api/v1alpha1"
+	"github.com/giantswarm/beekeeper/internal/executor"
 	"github.com/giantswarm/beekeeper/internal/runner"
 	"github.com/giantswarm/beekeeper/pkg/runnerapi"
 )
@@ -51,6 +53,18 @@ func TestPlatformExecutorFactory(t *testing.T) {
 		runPlatformOffer(t, path)
 		return
 	}
+	for _, access := range []executor.GitAccess{executor.GitNone, executor.GitWrite} {
+		t.Run(string(access), func(t *testing.T) {
+			platformFactoryOffer(t, configEnv, access)
+		})
+	}
+}
+
+// platformFactoryOffer serves fixture managers in this process and runs one
+// offer through the factory in a child. Under none the session starts with
+// noWorkspace and no grant; under write with the workspace grant.
+func platformFactoryOffer(t *testing.T, configEnv string, access executor.GitAccess) {
+	t.Helper()
 	dir := t.TempDir()
 	write := func(name string, contents []byte) string {
 		t.Helper()
@@ -60,15 +74,26 @@ func TestPlatformExecutorFactory(t *testing.T) {
 		}
 		return path
 	}
+	granted := access == executor.GitWrite
+	var answered string
+	if granted {
+		answered = `"workspace":"org-example/source",`
+	}
+	var authorizations atomic.Int32
+	starts := make(chan map[string]any, 4)
 	mux := http.NewServeMux()
-	for tool, result := range map[string]string{
-		"authorize_workspace": `{"outcome":"granted","workspace":"source","grant":"test"}`,
-		"start_session":       `{"organization":"example","workspace":"org-example/source","session":{"id":"session","agent":{"namespace":"org-example","name":"builder"}},"turn":{"task":{"id":"turn","contextId":"session","status":{"state":"TASK_STATE_WORKING"}}}}`,
+	for tool, handler := range map[string]server.ToolHandlerFunc{
+		"authorize_workspace": func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			authorizations.Add(1)
+			return mcp.NewToolResultText(`{"outcome":"granted","workspace":"source","grant":"test"}`), nil
+		},
+		"start_session": func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			starts <- req.GetArguments()
+			return mcp.NewToolResultText(`{"organization":"example",` + answered + `"session":{"id":"session","agent":{"namespace":"org-example","name":"builder"}},"turn":{"task":{"id":"turn","contextId":"session","status":{"state":"TASK_STATE_WORKING"}}}}`), nil
+		},
 	} {
 		manager := server.NewMCPServer(tool, "1")
-		manager.AddTool(mcp.NewTool(tool), func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			return mcp.NewToolResultText(result), nil
-		})
+		manager.AddTool(mcp.NewTool(tool), handler)
 		mux.Handle("/"+tool, server.NewStreamableHTTPServer(manager))
 	}
 	edge := grpc.NewServer()
@@ -94,6 +119,7 @@ func TestPlatformExecutorFactory(t *testing.T) {
 keyFile: unused
 hostTokenFile: unused
 readingsFile: unused
+git: {access: %s}
 executorConfig:
   organization: example
   stateDir: %q
@@ -103,7 +129,7 @@ executorConfig:
   workspaceManager: {url: %q, tokenFile: %q}
   a2a: {url: %q, tokenFile: %q}
 `,
-		srv.URL, filepath.Join(dir, "state"), srv.URL+"/start_session", write("agent.token", []byte("fixture-start_session")),
+		srv.URL, access, filepath.Join(dir, "state"), srv.URL+"/start_session", write("agent.token", []byte("fixture-start_session")),
 		srv.URL+"/authorize_workspace", write("workspace.token", []byte("fixture-authorize_workspace")),
 		srv.URL, write("a2a.token", []byte("fixture-a2a"))))
 	binary, err := os.Executable()
@@ -114,6 +140,16 @@ executorConfig:
 	cmd.Env = append(os.Environ(), configEnv+"="+path, "GODEBUG="+os.Getenv("GODEBUG")+",x509usefallbackroots=1")
 	if output, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("platform factory: %v\n%s", err, output)
+	}
+	select {
+	case args := <-starts:
+		grant, hasGrant := args["workspaceGrant"]
+		if granted && (grant != "test" || args["noWorkspace"] != nil || authorizations.Load() != 1) ||
+			!granted && (hasGrant || args["noWorkspace"] != true || authorizations.Load() != 0) {
+			t.Fatalf("start_session: grant %v, noWorkspace %v, authorizations %d", hasGrant, args["noWorkspace"], authorizations.Load())
+		}
+	default:
+		t.Fatal("start_session was not called")
 	}
 }
 

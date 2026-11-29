@@ -137,7 +137,7 @@ func newPlatformExecutor(cfg runner.Config) (_ executor.Executor, err error) {
 	host.Executor, err = platform.New(platform.Config{
 		Organization: settings.Organization, StateDir: settings.StateDir, Profiles: settings.Profiles,
 		AgentManager: agent, WorkspaceManager: workspace, A2A: pb.NewA2AServiceClient(conn),
-		ResolveContext: cfg.ResolveContext,
+		ResolveContext: cfg.ResolveContext, GitAccess: cfg.Git.Access,
 	})
 	if err != nil {
 		return nil, err
