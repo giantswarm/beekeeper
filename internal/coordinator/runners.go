@@ -205,6 +205,9 @@ func (c *Coordinator) Deregister(ctx context.Context, caller auth.Caller, organi
 	if !caller.IsPerson() || caller.Username != r.obj.Spec.Host {
 		return c.refuse(OpDeregisterRunner, "not_host", caller, "only runner %s's host may deregister it", name)
 	}
+	if err := c.member(ctx, OpDeregisterRunner, caller, r.obj.Namespace); err != nil {
+		return err
+	}
 	return c.deregister(ctx, r, caller)
 }
 

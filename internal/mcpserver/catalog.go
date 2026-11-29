@@ -1,0 +1,59 @@
+package mcpserver
+
+import (
+	"github.com/mark3labs/mcp-go/mcp"
+
+	"github.com/giantswarm/beekeeper/internal/coordinator"
+	"github.com/giantswarm/beekeeper/pkg/runnerapi"
+)
+
+func newTool(name, description string, options ...mcp.ToolOption) mcp.Tool {
+	opts := []mcp.ToolOption{mcp.WithoutDefaultAnnotations(), mcp.WithDescription(description)}
+	return mcp.NewTool(name, append(opts, options...)...)
+}
+
+const schemaType = "type"
+
+var (
+	readOnly    = mcp.WithReadOnlyHintAnnotation(true)
+	idempotent  = mcp.WithIdempotentHintAnnotation(true)
+	kindArg     = mcp.WithString("kind", mcp.Required(), mcp.MinLength(1))
+	classes     = mcp.Enum("incident", "repair", "continuing", "starting")
+	handleArg   = mcp.WithString("handle", mcp.Required(), mcp.MinLength(1))
+	stringType  = map[string]any{schemaType: "string"}
+	stringArray = map[string]any{schemaType: "array", "items": stringType}
+	fieldsArg   = mcp.WithObject("fields", mcp.Description("Subject fields matched against runner focus."),
+		mcp.AdditionalProperties(map[string]any{"oneOf": []any{stringType, stringArray}}))
+	capabilitiesArg = mcp.WithArray("capabilities", mcp.WithStringItems())
+	offerTool       = newTool(coordinator.OpOfferTask,
+		"Offer an agent task. Supply its idempotency key in key or request metadata. Extra arguments are passed to the session.",
+		idempotent, mcp.WithString("key", mcp.MinLength(1)), kindArg, mcp.WithString("class", mcp.Required(), classes),
+		mcp.WithString("subject", mcp.Required(), mcp.MinLength(1)), mcp.WithString("repo"), mcp.WithString("branch"),
+		mcp.WithInteger("priority"), fieldsArg, capabilitiesArg,
+		mcp.WithObject("requires", mcp.Properties(map[string]any{"capabilities": stringArray, "harness": stringType})),
+		mcp.WithObject("prefer", mcp.Properties(map[string]any{
+			"runner": stringType, "provider": stringType, "providerOtherThan": stringType, "capabilities": stringArray,
+		})),
+		mcp.WithString("context"), mcp.WithString("deadline", mcp.Description("Latest start time in RFC 3339 format.")),
+		mcp.WithSchemaAdditionalProperties(true))
+	cancelTool = newTool(coordinator.OpCancelTask, "Cancel a task by handle.",
+		idempotent, handleArg, mcp.WithString("reason"))
+	capacityTool = newTool(coordinator.OpCapacity, "Check placement for a proposed task and see which gate holds it.",
+		readOnly, kindArg, fieldsArg, mcp.WithString("class", classes, mcp.DefaultString("starting")), capabilitiesArg, mcp.WithString("harness"))
+	taskTool     = newTool(coordinator.OpTask, "Read a task's placement, progress and outcome.", readOnly, handleArg)
+	registerTool = newTool(coordinator.OpRegisterRunner, "Register a runner as its host and receive its key.",
+		mcp.WithString("organization", mcp.Required()), mcp.WithString("name", mcp.Required()),
+		mcp.WithString("kind", mcp.Enum("local", "cluster", "responder")), mcp.WithInteger("slots", mcp.Required(), mcp.Min(0)),
+		mcp.WithString("focus"), mcp.WithArray("purposes", mcp.WithStringItems()), capabilitiesArg,
+		mcp.WithArray("harnesses", mcp.Items(map[string]any{schemaType: "object",
+			"properties": map[string]any{"name": stringType, "subscription": stringType, "provider": stringType},
+			"required":   []string{"name", "subscription"}})),
+		mcp.WithObject("limits", mcp.Properties(map[string]any{
+			"maxLoad": map[string]any{schemaType: "number"}, "minFreeMemory": stringType, "minFreeDisk": stringType,
+			"minGitHubRemaining": map[string]any{schemaType: "integer"},
+		})), mcp.WithBoolean("replace", mcp.Description("Rotate the key of your existing runner with this name.")))
+	deregisterTool = newTool(coordinator.OpDeregisterRunner, "Deregister your runner and revoke its key.",
+		mcp.WithInputSchema[runnerapi.DeregisterRequest]())
+	listTool = newTool(coordinator.OpListRunners, "List runners in your organization.",
+		readOnly, mcp.WithString("organization", mcp.Description("Required for people. Defaults to the principal's organization.")))
+)

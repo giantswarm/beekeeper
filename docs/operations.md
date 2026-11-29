@@ -4,13 +4,13 @@
 ([configuration](configuration.md)). It may run as several replicas: a Lease
 elects one leader, the **coordinator**, which holds the live state of every
 runner, task and session. Only the leader is ready, so the Service routes
-the runner API there. `beekeeper runner` is not built yet.
+runner API and MCP requests there. `beekeeper runner` is not built yet.
 
 ## Listeners
 
 | Address | Paths |
 |---|---|
-| `listen.api` (`:8080`) | `/runner/v1/…` ([the runner API](runner-api.md)), `/healthz` (200 while the process runs), `/readyz` (200 only on the leader, after it loaded its state) |
+| `listen.api` (`:8080`) | `/mcp` ([MCP tools](mcp-tools.md)), `/runner/v1/…` ([the runner API](runner-api.md)), `/healthz` (200 while the process runs), `/readyz` (200 only on the leader, after it loaded its state) |
 | `listen.metrics` (`:9090`) | `/metrics` |
 
 ## Leader election

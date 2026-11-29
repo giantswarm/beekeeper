@@ -41,6 +41,7 @@ import (
 	"github.com/giantswarm/beekeeper/api/v1alpha1"
 	"github.com/giantswarm/beekeeper/internal/auth/authtest"
 	"github.com/giantswarm/beekeeper/internal/config"
+	"github.com/giantswarm/beekeeper/internal/coordinator"
 	"github.com/giantswarm/beekeeper/internal/store"
 	"github.com/giantswarm/beekeeper/pkg/runnerapi"
 )
@@ -153,12 +154,15 @@ func TestLeaseHandoff(t *testing.T) {
 		members      = "runner-hosts"
 		ready        = "/readyz"
 	)
+	var issuerReads atomic.Int32
 	iss := authtest.NewIssuer()
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, _ *http.Request) {
+		issuerReads.Add(1)
 		_, _ = w.Write(iss.Discovery(iss.URL + "/keys"))
 	})
 	mux.HandleFunc("/keys", func(w http.ResponseWriter, _ *http.Request) {
+		issuerReads.Add(1)
 		_, _ = w.Write(iss.JWKS())
 	})
 	dex := httptest.NewTLSServer(mux)
@@ -265,6 +269,37 @@ leaderElection: {namespace: election, name: runner-coordinator}
 	}
 	register("bob@example.org", http.StatusForbidden)
 	key := register(alice, http.StatusCreated)
+	t.Run("MCP lists the runner using the same issuer and keys", func(t *testing.T) {
+		before := issuerReads.Load()
+		req, err := http.NewRequestWithContext(ctx, http.MethodPost, api+"/mcp", strings.NewReader(
+			`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list_runners","arguments":{}}}`))
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer "+iss.Principal("example-principal", time.Now().Add(time.Hour)))
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		req.Header.Set("MCP-Protocol-Version", "2025-11-25")
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		var wire struct {
+			Result struct{ StructuredContent coordinator.RunnerList }
+		}
+		if err := json.NewDecoder(resp.Body).Decode(&wire); err != nil {
+			t.Fatal(err)
+		}
+		list := wire.Result.StructuredContent
+		if resp.StatusCode != http.StatusOK || list.Count != 1 || len(list.Runners) != 1 || list.Runners[0].Host != alice {
+			t.Fatalf("list_runners: HTTP %d, list %+v", resp.StatusCode, list)
+		}
+		if after := issuerReads.Load(); after != before {
+			t.Errorf("MCP made %d additional discovery/key requests after registration", after-before)
+		}
+	})
+
 	stream := func(t *testing.T, base string) *http.Response {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+runnerapi.PathPrefix+runnerapi.PathStream, nil)

@@ -12,15 +12,15 @@ const probeName = "<capacity probe>"
 // Answer is whether a runner could take a hypothetical task now.
 type Answer struct {
 	// Available is true when a runner would take the task now.
-	Available bool
+	Available bool `json:"available"`
 	// Gate and Reason say, when none would, what holds it.
-	Gate   Gate
-	Reason string
+	Gate   Gate   `json:"gate"`
+	Reason string `json:"reason"`
 	// Runner, Harness, Subscription and Provider say where it would go.
-	Runner       string
-	Harness      string
-	Subscription string
-	Provider     string
+	Runner       string `json:"runner"`
+	Harness      string `json:"harness"`
+	Subscription string `json:"subscription"`
+	Provider     string `json:"provider"`
 }
 
 // Capacity asks placement about a hypothetical task, queued now behind the

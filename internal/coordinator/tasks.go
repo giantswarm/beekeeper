@@ -52,7 +52,7 @@ func (c *Coordinator) Offer(ctx context.Context, caller auth.Caller, spec v1alph
 		return TaskRef{}, err
 	}
 	defer c.mu.Unlock()
-	ns, err := c.principal(OpOfferTask, caller)
+	ns, err := c.PrincipalNamespace(OpOfferTask, caller)
 	if err != nil {
 		return TaskRef{}, err
 	}
@@ -112,13 +112,13 @@ func (c *Coordinator) Cancel(ctx context.Context, caller auth.Caller, handle, re
 		return TaskRef{}, err
 	}
 	defer c.mu.Unlock()
-	ns, err := c.principal(OpCancelTask, caller)
+	ns, err := c.PrincipalNamespace(OpCancelTask, caller)
 	if err != nil {
 		return TaskRef{}, err
 	}
 	t := c.tasks[key{ns, handle}]
 	if t == nil {
-		return TaskRef{}, fmt.Errorf("%w: no task %s", ErrNotFound, handle)
+		return TaskRef{}, c.unknownTask(OpCancelTask, caller, handle)
 	}
 	if t.obj.Status.Phase.Ended() {
 		return ref(t), nil
@@ -175,7 +175,7 @@ func (c *Coordinator) Capacity(_ context.Context, caller auth.Caller, probe v1al
 		return placement.Answer{}, err
 	}
 	defer c.mu.Unlock()
-	ns, err := c.principal(OpCapacity, caller)
+	ns, err := c.PrincipalNamespace(OpCapacity, caller)
 	if err != nil {
 		return placement.Answer{}, err
 	}
@@ -229,13 +229,13 @@ func (c *Coordinator) Task(_ context.Context, caller auth.Caller, handle string)
 		return TaskView{}, err
 	}
 	defer c.mu.Unlock()
-	ns, err := c.principal(OpTask, caller)
+	ns, err := c.PrincipalNamespace(OpTask, caller)
 	if err != nil {
 		return TaskView{}, err
 	}
 	t := c.tasks[key{ns, handle}]
 	if t == nil {
-		return TaskView{}, fmt.Errorf("%w: no task %s", ErrNotFound, handle)
+		return TaskView{}, c.unknownTask(OpTask, caller, handle)
 	}
 	return c.view(t, c.clock.Now()), nil
 }

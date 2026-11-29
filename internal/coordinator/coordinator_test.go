@@ -118,6 +118,11 @@ func TestAnotherOrganizationsRunnerNeverGetsTheTask(t *testing.T) {
 	if _, err := e.c.Cancel(e.ctx, principal(atlas), h, ""); !errors.Is(err, coordinator.ErrNotFound) {
 		t.Errorf("atlas's principal canceling bumblebee's task: %v", err)
 	}
+	for _, op := range []string{coordinator.OpTask, coordinator.OpCancelTask} {
+		if n := testutil.ToFloat64(e.m.Refusals.WithLabelValues(op, "not_found")); n != 1 {
+			t.Errorf("%s refusals for another organization's handle = %v, want 1", op, n)
+		}
+	}
 	if _, err := e.c.ListRunners(e.ctx, principal(bumblebee), atlas); !errors.Is(err, coordinator.ErrForbidden) {
 		t.Errorf("bumblebee's principal listing atlas's runners: %v", err)
 	}

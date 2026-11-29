@@ -7,9 +7,9 @@ removed from this repository; its releases remain on
 The new version is landing in parts:
 
 - `beekeeper serve --config <file>`, the server: the coordinator, elected by a Lease, that
-  places agent tasks on runners and keeps their heartbeat leases, and the runner API
+  places agent tasks on runners and keeps their heartbeat leases, with [MCP tools](docs/mcp-tools.md) and the runner API
   ([docs/runner-api.md](docs/runner-api.md), [docs/configuration.md](docs/configuration.md),
-  [docs/operations.md](docs/operations.md)). `beekeeper runner` and the MCP tools come next.
+  [docs/operations.md](docs/operations.md)). `beekeeper runner` comes next.
 - `api/v1alpha1`, Beekeeper's resources: runners, agent tasks, agent sessions and
   subscriptions ([docs/api.md](docs/api.md)), with their generated CustomResourceDefinitions in
   `config/crd`.
