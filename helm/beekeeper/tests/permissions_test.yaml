@@ -9,31 +9,36 @@ templates:
 values:
 - values/two-organizations.yaml
 tests:
-- it: installs a Role and RoleBinding in each configured namespace
+- it: grants Beekeeper's resources through a ClusterRole, with no binding in organization namespaces
   template: templates/rbac-organizations.yaml
   asserts:
   - hasDocuments:
-      count: 4
+      count: 2
   - equal:
-      path: metadata.namespace
-      value: org-platform
+      path: kind
+      value: ClusterRole
     documentIndex: 0
   - equal:
-      path: metadata.namespace
-      value: org-platform
+      path: rules
+      value:
+      - apiGroups: [beekeeper.giantswarm.io]
+        resources: [runners, agenttasks, agentsessions, subscriptions]
+        verbs: [get, list, watch, create, update, patch, delete]
+      - apiGroups: [beekeeper.giantswarm.io]
+        resources: [runners/status, agenttasks/status, agentsessions/status, subscriptions/status]
+        verbs: [get, update, patch]
+    documentIndex: 0
+  - equal:
+      path: kind
+      value: ClusterRoleBinding
     documentIndex: 1
-  - equal:
+  - notExists:
       path: metadata.namespace
-      value: org-engineering
-    documentIndex: 2
-  - equal:
-      path: metadata.namespace
-      value: org-engineering
-    documentIndex: 3
+    documentIndex: 1
   - equal:
       path: subjects
       value: [{kind: ServiceAccount, name: coordinator, namespace: services}]
-    documentIndex: 3
+    documentIndex: 1
 - it: grants only access review creation cluster-wide
   template: templates/rbac-access-reviews.yaml
   documentSelector: {path: kind, value: ClusterRole}

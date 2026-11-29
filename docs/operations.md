@@ -15,6 +15,11 @@ Dex client ID. The chart defaults use an example organization and a reserved
 issuer domain. See the [two-organization values file](../helm/beekeeper/tests/values/two-organizations.yaml)
 for an example. Set `oidcCABundle` to the public PEM bundle if the issuer uses a private CA.
 
+The chart grants the coordinator Beekeeper's resources through a ClusterRole,
+not through RoleBindings in the organization namespaces: an agent platform
+refuses a RoleBinding there for another namespace's ServiceAccount. The
+coordinator reads and writes only the configured organization namespaces.
+
 ```sh
 helm upgrade --install beekeeper ./helm/beekeeper --namespace beekeeper --create-namespace -f values.yaml
 kubectl -n beekeeper get endpointslices -l kubernetes.io/service-name=beekeeper
