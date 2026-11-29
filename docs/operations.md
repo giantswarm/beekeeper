@@ -6,6 +6,45 @@ elects one leader, the **coordinator**, which holds the live state of every
 runner, task and session. Only the leader is ready, so the Service routes
 runner API and MCP requests there. To connect a host, see [Run a Beekeeper runner](runner.md).
 
+## Installing the chart
+
+Install one release per installation. Create the organization namespaces first.
+Set `config.installation`, `config.oidc.issuerURL`, and the complete list of
+`config.organizations` in your values file. Each principal is the organization's
+Dex client ID. The chart defaults use an example organization and a reserved
+issuer domain. See the [two-organization values file](../helm/beekeeper/tests/values/two-organizations.yaml)
+for an example. Set `oidcCABundle` to the public PEM bundle if the issuer uses a private CA.
+
+The chart grants the coordinator Beekeeper's resources through a ClusterRole,
+not through RoleBindings in the organization namespaces: an agent platform
+refuses a RoleBinding there for another namespace's ServiceAccount. The
+coordinator reads and writes only the configured organization namespaces.
+
+```sh
+helm upgrade --install beekeeper ./helm/beekeeper --namespace beekeeper --create-namespace -f values.yaml
+kubectl -n beekeeper get endpointslices -l kubernetes.io/service-name=beekeeper
+```
+
+Both pods run the server. Only the elected, initialized leader answers
+`/readyz` successfully and receives Service traffic. A healthy Deployment
+therefore shows **1/2 ready**. Check the Service's `/readyz` after install or
+upgrade. Avoid waiting for all Deployment replicas (`kubectl rollout status`
+or Helm's workload wait). For Flux HelmReleases, set `spec.install.disableWait`
+and `spec.upgrade.disableWait` to `true` when using this chart.
+
+Configuration changes restart the pods. Upgrades use `Recreate` so the old
+leader releases its Lease before its replacement starts. The API is briefly
+unavailable during that handover.
+
+Helm installs the CRDs from the chart's `crds/` directory on initial install
+and keeps them on uninstall. Before upgrading an existing release, apply
+the new version's CRDs (or configure the Helm controller's CRD upgrade policy).
+For example, from the target version's checkout:
+
+```sh
+kubectl apply -f config/crd/
+```
+
 ## Listeners
 
 | Address | Paths |
@@ -58,8 +97,9 @@ Beekeeper's ServiceAccount needs:
   `agentsessions` and `subscriptions` of `beekeeper.giantswarm.io`, and
   `get`, `update` and `patch` on their `/status`;
 - `create` on `subjectaccessreviews` of `authorization.k8s.io`;
-- in its own namespace, `get`, `create` and `update` on `leases` of
-  `coordination.k8s.io`.
+- in its own namespace, `create` on `leases` of `coordination.k8s.io`,
+  `get` and `update` on the release's Lease, and `create` and `patch` on core
+  Events to record leader elections.
 
 ## Metrics
 

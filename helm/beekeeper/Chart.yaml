@@ -1,6 +1,6 @@
 apiVersion: v2
 name: beekeeper
-description: beekeeper, being rebuilt; this chart version installs no resources
+description: Beekeeper coordinates runners and places agent tasks in organization namespaces
 type: application
 version: 0.1.0
 appVersion: "0.1.0"

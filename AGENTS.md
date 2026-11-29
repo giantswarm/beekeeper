@@ -42,10 +42,10 @@ below. Where they differ from this block, they take precedence.
 
 - beekeeper is being rebuilt as a new major version. `beekeeper serve` is the server
   (`internal/server`, `internal/coordinator`, `internal/runnerapi`, `internal/mcpserver`).
-  `beekeeper runner` runs host sessions (`internal/runner`, `internal/executor`), and
-  `helm/beekeeper` installs no resources yet.
+  `beekeeper runner` runs host sessions (`internal/runner`, `internal/executor`). For chart
+  deployment and leader readiness, see `docs/operations.md`.
 - Build and test with `make build` and `make test`, the targets CI's `go-build` job runs.
 - After changing a type in `api/`, run `make generate` and commit `zz_generated.deepcopy.go` and
-  `config/crd` with it.
+  `config/crd` and `helm/beekeeper/crds` with it.
 - Releases are cut from the squashed pull request title (`cliff.toml`): `feat` and `fix` release,
   `chore`, `ci`, `docs` and `test` do not.

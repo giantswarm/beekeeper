@@ -1,0 +1,351 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: agenttasks.beekeeper.giantswarm.io
+spec:
+  group: beekeeper.giantswarm.io
+  names:
+    categories:
+    - beekeeper
+    kind: AgentTask
+    listKind: AgentTaskList
+    plural: agenttasks
+    singular: agenttask
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.kind
+      name: Kind
+      type: string
+    - jsonPath: .spec.class
+      name: Class
+      type: string
+    - jsonPath: .spec.subject
+      name: Subject
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .status.runner
+      name: Runner
+      type: string
+    - jsonPath: .status.reason
+      name: Reason
+      priority: 1
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          AgentTask is a piece of agent work a run offered, such as "implement issue
+          X in repo Y with this context". Beekeeper places it on a runner of the
+          task's organization, and the run follows its status.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: AgentTaskSpec is what a run offered.
+            properties:
+              branch:
+                description: Branch is the branch the session works on.
+                type: string
+              class:
+                description: Class orders the task for placement.
+                enum:
+                - incident
+                - repair
+                - continuing
+                - starting
+                type: string
+              context:
+                description: |-
+                  Context is a reference to the task's context bundle, which the runner
+                  fetches when it accepts the offer.
+                type: string
+              deadline:
+                description: |-
+                  Deadline is the latest time a session may start. A task not started by
+                  then fails.
+                format: date-time
+                type: string
+              fields:
+                additionalProperties:
+                  items:
+                    type: string
+                  type: array
+                description: |-
+                  Fields are the subject's board fields, such as team, matched against
+                  runners' focus. A field may have several values.
+                type: object
+              inputs:
+                description: Inputs are further arguments for the session, as the
+                  run passed them.
+                x-kubernetes-preserve-unknown-fields: true
+              key:
+                description: |-
+                  Key is the run's idempotency key. Offering the same key again returns
+                  the same task.
+                minLength: 1
+                type: string
+              kind:
+                description: Kind is the work, such as implement, review or test.
+                minLength: 1
+                type: string
+              prefer:
+                description: Prefer steers placement among runners that fit.
+                properties:
+                  capabilities:
+                    description: Capabilities go first among runners that fit, such
+                      as a test target's.
+                    items:
+                      type: string
+                    type: array
+                  provider:
+                    description: Provider is the provider whose subscriptions go first.
+                    type: string
+                  providerOtherThan:
+                    description: |-
+                      ProviderOtherThan is a provider whose subscriptions go last, as a
+                      review prefers a provider other than the implementer's.
+                    type: string
+                  runner:
+                    description: |-
+                      Runner is the runner to offer the task to first. A continuing task
+                      without one prefers the runner of its subject's last session.
+                    type: string
+                type: object
+              priority:
+                description: |-
+                  Priority is the run's priority, lower first, as a board's priority
+                  field orders its options. Unset sorts after every set priority.
+                format: int32
+                type: integer
+              repo:
+                description: Repo is the repository the session works in, as owner/name.
+                type: string
+              requires:
+                description: Requires must hold on the runner.
+                properties:
+                  capabilities:
+                    description: Capabilities the runner must have, such as docker.
+                    items:
+                      type: string
+                    type: array
+                  harness:
+                    description: Harness the session must run in. Empty takes any.
+                    type: string
+                type: object
+              subject:
+                description: |-
+                  Subject is what the task is about, such as an issue. A continuing task
+                  prefers the runner of its subject's last session.
+                minLength: 1
+                type: string
+            required:
+            - class
+            - key
+            - kind
+            - subject
+            type: object
+          status:
+            description: AgentTaskStatus is where a task stands and what it led to.
+            properties:
+              cancelReason:
+                description: CancelReason is the reason the run gave for the cancel.
+                type: string
+              cancelRequestedAt:
+                description: |-
+                  CancelRequestedAt is when the run asked to cancel the task. A started
+                  session is canceled once its runner confirms; a task whose runner
+                  never confirms ends Canceled, not Lost, when its lease expires.
+                format: date-time
+                type: string
+              declines:
+                description: Declines are the runners' refusals, the latest per runner.
+                items:
+                  description: Decline is a runner's refusal of an offer.
+                  properties:
+                    at:
+                      description: At is when it declined.
+                      format: date-time
+                      type: string
+                    reason:
+                      description: Reason the runner gave.
+                      type: string
+                    runner:
+                      description: Runner that declined.
+                      type: string
+                  required:
+                  - at
+                  - reason
+                  - runner
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - runner
+                x-kubernetes-list-type: map
+              endedAt:
+                description: EndedAt is when the task ended.
+                format: date-time
+                type: string
+              harness:
+                description: Harness is the harness the session runs in.
+                type: string
+              host:
+                description: Host is the runner's host, as whom the session runs.
+                type: string
+              offeredAt:
+                description: OfferedAt is when the current offer was made.
+                format: date-time
+                type: string
+              phase:
+                description: Phase is where the task stands.
+                enum:
+                - Queued
+                - Offered
+                - Started
+                - Running
+                - Succeeded
+                - Failed
+                - Lost
+                - Canceled
+                type: string
+              placements:
+                description: |-
+                  Placements counts the sessions started for this task: one, unless a
+                  session failed within seconds of its start and the task was placed
+                  again.
+                format: int32
+                type: integer
+              progress:
+                description: Progress is what the session has done so far.
+                properties:
+                  firstPushAt:
+                    description: FirstPushAt is when the session first pushed to GitHub.
+                    format: date-time
+                    type: string
+                  pushes:
+                    description: Pushes is the number of pushes to GitHub.
+                    format: int32
+                    type: integer
+                  tokens:
+                    description: Tokens is the number of model tokens used.
+                    format: int64
+                    type: integer
+                  toolCalls:
+                    description: ToolCalls is the number of tool calls the agent made.
+                    format: int32
+                    type: integer
+                  turns:
+                    description: Turns is the number of agent turns.
+                    format: int32
+                    type: integer
+                  updatedAt:
+                    description: UpdatedAt is when the runner last reported progress.
+                    format: date-time
+                    type: string
+                type: object
+              provider:
+                description: Provider is the subscription's provider.
+                type: string
+              queuedAt:
+                description: |-
+                  QueuedAt is when the task was offered, by Beekeeper's clock. Within a
+                  class and priority, older tasks go first.
+                format: date-time
+                type: string
+              reason:
+                description: |-
+                  Reason says, while the task is queued, why it waits, naming the gate
+                  with its numbers; once it failed, why it failed.
+                type: string
+              reservation:
+                description: Reservation is the headroom held on the session's subscription.
+                properties:
+                  at:
+                    description: |-
+                      At is when it was reserved. A reading taken after it includes the
+                      session's use, which ends the reservation.
+                    format: date-time
+                    type: string
+                  shortWindow:
+                    description: ShortWindow is the share of the short window held,
+                      in percent.
+                    type: number
+                  subscription:
+                    description: Subscription the headroom is held on.
+                    type: string
+                  weekly:
+                    description: Weekly is the share of the weekly window held, in
+                      percent.
+                    type: number
+                required:
+                - at
+                - shortWindow
+                - subscription
+                - weekly
+                type: object
+              result:
+                description: Result is the session's structured result.
+                properties:
+                  commits:
+                    description: Commits are the SHAs the session pushed.
+                    items:
+                      type: string
+                    type: array
+                  findings:
+                    description: Findings are problems the agent found outside its
+                      task.
+                    items:
+                      type: string
+                    type: array
+                  questions:
+                    description: Questions are what the agent needs a person to answer.
+                    items:
+                      type: string
+                    type: array
+                  summary:
+                    description: Summary says in a few sentences what the session
+                      did.
+                    type: string
+                type: object
+              runner:
+                description: Runner is the runner the task is offered to or runs on.
+                type: string
+              session:
+                description: Session is the name of the task's current AgentSession.
+                type: string
+              startedAt:
+                description: StartedAt is when the session started.
+                format: date-time
+                type: string
+              subscription:
+                description: Subscription is the subscription the session runs on.
+                type: string
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

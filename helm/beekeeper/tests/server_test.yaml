@@ -1,0 +1,72 @@
+suite: server deployment
+release:
+  name: coordinator
+  namespace: services
+templates:
+- templates/deployment.yaml
+- templates/service.yaml
+- templates/configmap.yaml
+tests:
+- it: keeps a healthy standby while only the leader is ready
+  template: templates/deployment.yaml
+  asserts:
+  - equal:
+      path: spec.replicas
+      value: 2
+  - equal:
+      path: spec.strategy.type
+      value: Recreate
+  - equal:
+      path: spec.template.spec.containers[0].readinessProbe.httpGet
+      value: {path: /readyz, port: api}
+  - equal:
+      path: spec.template.spec.containers[0].livenessProbe.httpGet
+      value: {path: /healthz, port: api}
+  - equal:
+      path: spec.template.spec.securityContext
+      value: {runAsNonRoot: true, runAsUser: 1000, runAsGroup: 1000, seccompProfile: {type: RuntimeDefault}}
+  - equal:
+      path: spec.template.spec.containers[0].securityContext
+      value: {readOnlyRootFilesystem: true, allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}}
+- it: routes to the release's named ports
+  template: templates/service.yaml
+  values: [values/two-organizations.yaml]
+  asserts:
+  - equal:
+      path: spec.selector
+      value: {app.kubernetes.io/name: beekeeper, app.kubernetes.io/instance: coordinator}
+  - equal:
+      path: spec.ports
+      value:
+      - {name: api, port: 8181, targetPort: api}
+      - {name: metrics, port: 9191, targetPort: metrics}
+  - notExists:
+      path: spec.publishNotReadyAddresses
+- it: configures the corresponding listeners and release-scoped Lease
+  template: templates/configmap.yaml
+  values: [values/two-organizations.yaml]
+  asserts:
+  - matchRegex:
+      path: data["config.yaml"]
+      pattern: 'api: ":8181"\s+metrics: ":9191"'
+  - matchRegex:
+      path: data["config.yaml"]
+      pattern: 'leaderElection:\s+name: "coordinator"\s+namespace: "services"'
+  - notExists:
+      path: data["oidc-ca.pem"]
+- it: mounts the supplied issuer CA beside the configuration
+  template: templates/configmap.yaml
+  set: {oidcCABundle: test-ca}
+  asserts:
+  - equal:
+      path: data["oidc-ca.pem"]
+      value: "test-ca\n"
+  - matchRegex:
+      path: data["config.yaml"]
+      pattern: 'caFile: /etc/beekeeper/oidc-ca.pem'
+- it: rejects an API listener on the metrics port
+  template: templates/deployment.yaml
+  set: {service.port: 9090}
+  asserts:
+  - failedTemplate:
+      errorMessage: service.port and service.metricsPort must differ

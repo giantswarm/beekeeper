@@ -1,0 +1,35 @@
+{{- /*
+The coordinator reads and writes Beekeeper's resources only in the configured
+organization namespaces: its cache covers no other. The grant is a ClusterRole,
+not a RoleBinding in each organization namespace, because an agent platform
+refuses a RoleBinding there for another namespace's ServiceAccount.
+*/ -}}
+{{- $name := printf "%s.%s-resources" .Release.Namespace .Release.Name }}
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "beekeeper.labels" . | nindent 4 }}
+rules:
+- apiGroups: ["beekeeper.giantswarm.io"]
+  resources: ["runners", "agenttasks", "agentsessions", "subscriptions"]
+  verbs: ["get", "list", "watch", "create", "update", "patch", "delete"]
+- apiGroups: ["beekeeper.giantswarm.io"]
+  resources: ["runners/status", "agenttasks/status", "agentsessions/status", "subscriptions/status"]
+  verbs: ["get", "update", "patch"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "beekeeper.labels" . | nindent 4 }}
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: {{ $name }}
+subjects:
+- kind: ServiceAccount
+  name: {{ include "beekeeper.name" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}

@@ -1,0 +1,187 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: agentsessions.beekeeper.giantswarm.io
+spec:
+  group: beekeeper.giantswarm.io
+  names:
+    categories:
+    - beekeeper
+    kind: AgentSession
+    listKind: AgentSessionList
+    plural: agentsessions
+    singular: agentsession
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.task
+      name: Task
+      type: string
+    - jsonPath: .spec.runner
+      name: Runner
+      type: string
+    - jsonPath: .spec.harness
+      name: Harness
+      type: string
+    - jsonPath: .status.phase
+      name: Phase
+      type: string
+    - jsonPath: .metadata.creationTimestamp
+      name: Age
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          AgentSession is one agent session, local or in the platform. Its liveness
+          always comes through its runner's heartbeats.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: 'AgentSessionSpec is what a session is: one record wherever
+              it runs.'
+            properties:
+              harness:
+                description: Harness is the agent CLI the session runs in.
+                type: string
+              host:
+                description: Host is the runner's host, as whom the session runs and
+                  pushes.
+                minLength: 1
+                type: string
+              model:
+                description: Model is the model the harness uses.
+                type: string
+              runner:
+                description: Runner is the runner the session runs on.
+                minLength: 1
+                type: string
+              subject:
+                description: |-
+                  Subject is the task's subject, so a later task of the same subject
+                  can find the runner and transcript of its last session.
+                minLength: 1
+                type: string
+              subscription:
+                description: Subscription is the subscription the session runs on.
+                type: string
+              task:
+                description: Task is the AgentTask the session runs.
+                minLength: 1
+                type: string
+            required:
+            - host
+            - runner
+            - subject
+            - task
+            type: object
+          status:
+            description: AgentSessionStatus is how a session went.
+            properties:
+              endedAt:
+                description: EndedAt is when the session ended.
+                format: date-time
+                type: string
+              phase:
+                description: Phase is where the session stands.
+                enum:
+                - Started
+                - Running
+                - Succeeded
+                - Failed
+                - Lost
+                - Canceled
+                type: string
+              progress:
+                description: Progress is what the session has done so far.
+                properties:
+                  firstPushAt:
+                    description: FirstPushAt is when the session first pushed to GitHub.
+                    format: date-time
+                    type: string
+                  pushes:
+                    description: Pushes is the number of pushes to GitHub.
+                    format: int32
+                    type: integer
+                  tokens:
+                    description: Tokens is the number of model tokens used.
+                    format: int64
+                    type: integer
+                  toolCalls:
+                    description: ToolCalls is the number of tool calls the agent made.
+                    format: int32
+                    type: integer
+                  turns:
+                    description: Turns is the number of agent turns.
+                    format: int32
+                    type: integer
+                  updatedAt:
+                    description: UpdatedAt is when the runner last reported progress.
+                    format: date-time
+                    type: string
+                type: object
+              reason:
+                description: Reason says why the session failed or was lost.
+                type: string
+              result:
+                description: Result is the session's structured result.
+                properties:
+                  commits:
+                    description: Commits are the SHAs the session pushed.
+                    items:
+                      type: string
+                    type: array
+                  findings:
+                    description: Findings are problems the agent found outside its
+                      task.
+                    items:
+                      type: string
+                    type: array
+                  questions:
+                    description: Questions are what the agent needs a person to answer.
+                    items:
+                      type: string
+                    type: array
+                  summary:
+                    description: Summary says in a few sentences what the session
+                      did.
+                    type: string
+                type: object
+              startedAt:
+                description: StartedAt is when the executor started the session.
+                format: date-time
+                type: string
+              transcript:
+                description: Transcript says where the session's turns are kept.
+                properties:
+                  location:
+                    description: |-
+                      Location is where the turns are: Beekeeper's session store for a
+                      local session, the platform's session for a platform one.
+                    type: string
+                type: object
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

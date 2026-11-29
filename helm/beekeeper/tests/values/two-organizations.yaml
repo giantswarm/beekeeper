@@ -1,0 +1,20 @@
+config:
+  installation: staging
+  oidc:
+    issuerURL: https://dex.staging.example.org
+    audience: beekeeper-staging
+    usernamePrefix: "oidc:"
+  organizations:
+  - name: platform
+    namespace: org-platform
+    principal: {clientID: platform-workflows}
+  - name: engineering
+    namespace: org-engineering
+    principal: {clientID: engineering-workflows}
+  leases:
+    heartbeat: 45s
+  retention:
+    sessions: 336h
+service:
+  port: 8181
+  metricsPort: 9191

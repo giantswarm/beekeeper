@@ -15,3 +15,10 @@ generate: ## Generate the API's deepcopy functions and CustomResourceDefinitions
 	$(CONTROLLER_GEN) object paths=./api/...
 	go run golang.org/x/tools/cmd/goimports@v0.53.0 -local github.com/giantswarm/beekeeper -w api
 	$(CONTROLLER_GEN) crd:allowDangerousTypes=true paths=./api/... output:crd:artifacts:config=config/crd
+	cp config/crd/*.yaml helm/beekeeper/crds/
+
+.PHONY: check-chart-crds
+check-chart-crds:
+	diff -ru config/crd helm/beekeeper/crds
+
+test: check-chart-crds
