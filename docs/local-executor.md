@@ -41,7 +41,7 @@ Each container runs as UID 65532 with an empty home, a temporary writable checko
 
 The host proxy forwards model requests to the selected subscription. For git, it permits smart HTTP discovery, fetch and push for the offered GitHub repository. It obtains the host's git login from the credential helper after checking the route, applies the login to the outbound request and refuses redirects. The harness can commit with the configured public author name and email. An existing offered branch is checked out. A new branch starts at the remote default branch.
 
-Docker removes the checkout and home when the session ends. Pushed commits remain on the forge. The runner's private session directory keeps a JSON-lines transcript of assistant text, progress and the outcome. Known credential patterns are redacted. The executor discards raw tool arguments, tool output and CLI stderr. The transcript location in each report is a host path the runner can read for upload.
+Docker removes the checkout and home when the session ends. Pushed commits remain on GitHub. The runner's private session directory keeps a JSON-lines transcript of assistant text, progress and the outcome. Known credential patterns are redacted. The executor discards raw tool arguments, tool output and CLI stderr. The transcript location in each report is a host path the runner can read for upload.
 
 ## Verify locally
 

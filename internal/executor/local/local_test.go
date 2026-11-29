@@ -159,7 +159,7 @@ func TestDockerSession(t *testing.T) {
 	t.Setenv("BEEKEEPER_TEST_HOST_SECRET", "host-only")
 	// A synthetic per-user helper is the only login available during this test.
 	gitFixture(t, "config", "--global", "credential.helper", `!f() { echo username=fixture; echo password=fixture-password; }; f`)
-	gitTransport, bare := fixtureForge(t)
+	gitTransport, bare := fixtureGitHub(t)
 	for _, tc := range []struct {
 		name string
 		stop bool
@@ -297,12 +297,12 @@ func gitFixture(t *testing.T, args ...string) string {
 	return strings.TrimSpace(string(out))
 }
 
-func fixtureForge(t *testing.T) (http.RoundTripper, string) {
+func fixtureGitHub(t *testing.T) (http.RoundTripper, string) {
 	t.Helper()
 	root := t.TempDir()
 	seed := filepath.Join(root, "seed")
 	gitFixture(t, "init", "--initial-branch=main", seed)
-	if err := os.WriteFile(filepath.Join(seed, "seed"), []byte("from forge"), 0600); err != nil {
+	if err := os.WriteFile(filepath.Join(seed, "seed"), []byte("from GitHub"), 0600); err != nil {
 		t.Fatal(err)
 	}
 	gitFixture(t, "-C", seed, "add", "seed")
@@ -316,7 +316,7 @@ func fixtureForge(t *testing.T) (http.RoundTripper, string) {
 	return roundTrip(func(r *http.Request) (*http.Response, error) {
 		u, p, ok := r.BasicAuth()
 		if !ok || u != fixtureLogin || p != "fixture-password" || r.URL.Host != "github.com" || !strings.HasPrefix(r.URL.Path, "/example/project.git/") {
-			return nil, fmt.Errorf("unexpected forge request")
+			return nil, fmt.Errorf("unexpected GitHub request")
 		}
 		r2 := r.Clone(r.Context())
 		r2.URL.Host = strings.TrimPrefix(server.URL, "http://")
