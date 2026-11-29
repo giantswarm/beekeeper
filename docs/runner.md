@@ -133,6 +133,11 @@ preserves running sessions. On a process restart, the runner checks its
 executor's recorded tasks against the coordinator on the first connection.
 Restart the platform runner with the same identity and state directory before
 the heartbeat lease expires to resume its turns and report their outcomes.
+After a later restart it cancels the turn of each task the coordinator no
+longer places on it and removes the task's record once the turn has ended or
+kagent no longer knows it. A start whose reply was lost names no turn to
+cancel; its record is kept only to replay the start for a new offer of the
+same task.
 Local and fake sessions end with the runner process. Their tasks become
 `Lost` when the lease expires, or `Canceled` if cancellation was requested.
 

@@ -239,6 +239,39 @@ func (e *Executor) remove(r record) {
 	}
 }
 
+// retire removes a settled placement's record. A new placement can start
+// meanwhile; never unlink its intent.
+func (e *Executor) retire(r record) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if _, ok := e.unchanged(r); ok {
+		e.remove(r)
+	}
+}
+
+// block keeps an unaddressable start for a newly accepted offer only, so
+// Pending no longer lists it.
+func (e *Executor) block(r record) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	current, ok := e.unchanged(r)
+	if !ok || current.Turn != nil {
+		return nil // Another placement took the start over meanwhile.
+	}
+	current.ReplayBlocked = true
+	return e.save(current)
+}
+
+// unchanged returns the task's current record if it is still r's start and
+// no session uses it. The caller holds e.mu.
+func (e *Executor) unchanged(r record) (record, bool) {
+	if e.active[r.Task] != nil {
+		return record{}, false
+	}
+	current, err := e.load(r.Task)
+	return current, err == nil && current.RequestID == r.RequestID
+}
+
 func (e *Executor) watch(ctx context.Context, s *live, r record, first observation, report func(runnerapi.SessionReport)) {
 	defer s.stop(nil)
 	base := runnerapi.SessionReport{Task: r.Task, Phase: api.SessionRunning, Progress: api.Progress{Turns: 1},
@@ -265,16 +298,7 @@ func (e *Executor) watch(ctx context.Context, s *live, r record, first observati
 	}
 	e.forget(r.Task, s)
 	report(o.outcome(base))
-
-	// A new placement can start from inside the reporting callback. Never
-	// unlink its intent when retiring this placement's receipt.
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	if e.active[r.Task] == nil {
-		if current, err := e.load(r.Task); err == nil && current.RequestID == r.RequestID {
-			e.remove(r)
-		}
-	}
+	e.retire(r) // A new placement can start from inside the reporting callback.
 }
 
 type observedStop struct{ outcome observation }
@@ -288,49 +312,77 @@ func (e *Executor) Cancel(ctx context.Context, task string) error {
 	e.mu.Lock()
 	s := e.active[task]
 	e.mu.Unlock()
-	var ref *turnRef
-	if s != nil {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		case <-s.ready:
-		}
-		if s.ref == nil {
-			return s.startErr
-		}
-		ref = s.ref
-	} else {
-		r, err := e.load(task)
-		if errors.Is(err, os.ErrNotExist) || err == nil && r.Ended {
-			return nil
-		}
-		if err != nil {
-			return err
-		}
-		if r.Turn == nil {
-			return errors.New("resume the pending platform start before canceling")
-		}
-		ref = r.Turn
+	if s == nil {
+		return e.cancelRecorded(ctx, task)
 	}
-	cancelled, err := e.config.A2A.CancelTask(versioned(ctx), &pb.CancelTaskRequest{Tenant: ref.Tenant, Id: ref.ID})
-	var o observation
-	if status.Code(err) == codes.FailedPrecondition {
-		// A turn that finished concurrently can no longer be canceled.
-		stored, readErr := e.recorded(ctx, *ref)
-		if readErr != nil || stored.phase() == "" {
-			return errors.Join(err, readErr)
-		}
-		o = stored
-	} else if err != nil {
-		return fmt.Errorf("cancel A2A turn: %w", err)
-	} else {
-		if err := ref.check(cancelled.GetId(), cancelled.GetContextId()); err != nil {
-			return err
-		}
-		o = fromTask(cancelled)
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-s.ready:
 	}
-	if s != nil && o.phase() != "" {
+	if s.ref == nil {
+		return s.startErr
+	}
+	o, err := e.cancelTurn(ctx, *s.ref)
+	if err == nil && o.phase() != "" {
 		s.stop(&observedStop{outcome: o})
 	}
+	return err
+}
+
+// cancelRecorded stops a recorded turn that no live session follows, as after
+// a placement that was lost while the runner was down. No session reports its
+// outcome, so the record is retired once the turn is settled or gone: a later
+// start must not list the task again.
+func (e *Executor) cancelRecorded(ctx context.Context, task string) error {
+	r, err := e.load(task)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if r.Ended {
+		e.retire(r)
+		return nil
+	}
+	if r.Turn == nil {
+		// The start's reply was lost, so a session it created cannot be
+		// addressed. Only a newly accepted offer may replay the start.
+		return errors.Join(errors.New("lost platform start may have left a session that cannot be canceled"), e.block(r))
+	}
+	o, err := e.cancelTurn(ctx, *r.Turn)
+	if status.Code(err) == codes.NotFound {
+		// kagent no longer knows the turn, for example after its session
+		// was deleted. It also answers so for another caller's turn.
+		slog.Warn("retiring the record of a platform turn kagent does not know", "task", task,
+			"tenant", r.Turn.Tenant, "session", r.Turn.Session, "turn", r.Turn.ID)
+		e.retire(r)
+		return nil
+	}
+	if err != nil || o.phase() == "" {
+		return err // Failed or not settled yet: keep the record for the next attempt.
+	}
+	e.retire(r)
 	return nil
+}
+
+// cancelTurn asks kagent to cancel the turn. A turn that finished concurrently
+// can no longer be canceled; its stored outcome answers instead.
+func (e *Executor) cancelTurn(ctx context.Context, ref turnRef) (observation, error) {
+	cancelled, err := e.config.A2A.CancelTask(versioned(ctx), &pb.CancelTaskRequest{Tenant: ref.Tenant, Id: ref.ID})
+	if status.Code(err) == codes.FailedPrecondition {
+		stored, readErr := e.recorded(ctx, ref)
+		if readErr != nil || stored.phase() == "" {
+			return observation{}, errors.Join(err, readErr)
+		}
+		return stored, nil
+	}
+	if err != nil {
+		return observation{}, fmt.Errorf("cancel A2A turn: %w", err)
+	}
+	if err := ref.check(cancelled.GetId(), cancelled.GetContextId()); err != nil {
+		return observation{}, err
+	}
+	return fromTask(cancelled), nil
 }
