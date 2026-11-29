@@ -4,9 +4,12 @@ beekeeper is being rebuilt as a new major version. The previous implementation h
 removed from this repository; its releases remain on
 [GitHub Releases](https://github.com/giantswarm/beekeeper/releases).
 
-Until the new code lands, the repository holds a skeleton:
+The new version is landing in parts:
 
-- `main.go`, a placeholder binary that has no commands yet.
+- `beekeeper serve --config <file>`, the server: the coordinator, elected by a Lease, that
+  places agent tasks on runners and keeps their heartbeat leases, and the runner API
+  ([docs/runner-api.md](docs/runner-api.md), [docs/configuration.md](docs/configuration.md),
+  [docs/operations.md](docs/operations.md)). `beekeeper runner` and the MCP tools come next.
 - `api/v1alpha1`, Beekeeper's resources: runners, agent tasks, agent sessions and
   subscriptions ([docs/api.md](docs/api.md)), with their generated CustomResourceDefinitions in
   `config/crd`.

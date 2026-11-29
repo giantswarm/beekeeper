@@ -65,13 +65,13 @@ type Progress struct {
 	// ToolCalls is the number of tool calls the agent made.
 	// +optional
 	ToolCalls int32 `json:"toolCalls,omitempty"`
-	// Pushes is the number of pushes to the forge.
+	// Pushes is the number of pushes to GitHub.
 	// +optional
 	Pushes int32 `json:"pushes,omitempty"`
 	// Tokens is the number of model tokens used.
 	// +optional
 	Tokens int64 `json:"tokens,omitempty"`
-	// FirstPushAt is when the session first pushed to the forge.
+	// FirstPushAt is when the session first pushed to GitHub.
 	// +optional
 	FirstPushAt *metav1.Time `json:"firstPushAt,omitempty"`
 	// UpdatedAt is when the runner last reported progress.
