@@ -385,9 +385,9 @@ func (c *Coordinator) refuse(op, reason string, caller auth.Caller, format strin
 	return err
 }
 
-// principal checks that the caller is an organization's principal and
+// PrincipalNamespace checks that the caller is an organization's principal and
 // returns its namespace.
-func (c *Coordinator) principal(op string, caller auth.Caller) (string, error) {
+func (c *Coordinator) PrincipalNamespace(op string, caller auth.Caller) (string, error) {
 	if caller.Kind != auth.KindPrincipal || !caller.IsPrincipalOf(caller.Namespace) {
 		return "", c.refuse(op, "not_principal", caller, "%s takes the organization's principal only, not %s", op, caller.Subject)
 	}

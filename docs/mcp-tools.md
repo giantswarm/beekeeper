@@ -1,0 +1,35 @@
+# Beekeeper MCP tools
+
+Connect a streamable HTTP client to `/mcp` on the API listener. Every request,
+including discovery and tool listing, needs an unexpired bearer token issued
+by the configured OIDC issuer for Beekeeper's audience.
+
+| Tool | Caller | Arguments and result |
+| --- | --- | --- |
+| `offer_task` | Organization principal | Supply `kind`, `class`, `subject` and an idempotency key. Returns `handle`, `state` and the placement `reason`. |
+| `cancel_task` | Organization principal | Supply `handle` and an optional `reason`. Returns `handle` and `state`. |
+| `capacity` | Organization principal | Supply `kind` and optional `fields`, `class` (default `starting`), `capabilities` and `harness`. Returns `available`, `gate`, `reason`, `runner`, `harness`, `subscription` and `provider`. |
+| `task` | Organization principal | Supply `handle` to read the current state, outcome, placement, heartbeat age in seconds, progress and result. |
+| `register_runner` | Organization member | Takes the registration arguments and returns `runner` and the new `key`. |
+| `deregister_runner` | Runner's host with current membership | Supply `organization` and `runner` to revoke the key and remove the runner. Returns `{}`. |
+| `list_runners` | Organization member or its principal | People supply `organization`. A principal can omit it. Returns `count` and a `runners` array with name, host, slots, used slots, focus, purposes, harnesses, capabilities, connection state and last seen time. |
+
+A run uses its organization's Dex client credentials. The verified token
+selects its organization. A person connecting through muster uses a token
+exchanged for Beekeeper's audience. Beekeeper checks namespace membership
+with a SubjectAccessReview. A member calling a principal-only tool receives
+an MCP error. The refusal increments `beekeeper_refusals_total` and produces
+an `[AUDIT]` log entry with the tool name and caller.
+
+Supply the offer's key as `arguments.key` or in the call's
+`params._meta["giantswarm.io/idempotency-key"]`. If supplied in both places,
+the values must agree. Reusing the key returns the existing task in that
+organization. Optional offer arguments include `repo`, `branch`, `priority`,
+`fields`, `requires`, `capabilities`, `prefer`, `context` and `deadline`.
+A field value may be a string or an array of strings. Extra arguments are
+passed to the session as inputs.
+
+The read-only tools are `capacity`, `task` and `list_runners`. A capacity
+hold carries the same gate and reason as placement, including slot counts
+or pressure readings where applicable. Registration uses the same arguments
+and key rotation rules as the [runner API](runner-api.md#register-and-deregister).

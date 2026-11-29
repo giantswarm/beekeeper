@@ -1,4 +1,4 @@
-// Package server runs `beekeeper serve`: the runner API and the health
+// Package server runs `beekeeper serve`: the runner API, MCP tools and health
 // probes on one listener, Prometheus metrics on another, and the
 // coordinator on whichever replica a Lease elects. Only the leader is
 // ready, so the Service routes there.
@@ -28,6 +28,7 @@ import (
 	"github.com/giantswarm/beekeeper/internal/auth"
 	"github.com/giantswarm/beekeeper/internal/config"
 	"github.com/giantswarm/beekeeper/internal/coordinator"
+	"github.com/giantswarm/beekeeper/internal/mcpserver"
 	"github.com/giantswarm/beekeeper/internal/metrics"
 	"github.com/giantswarm/beekeeper/internal/runnerapi"
 	"github.com/giantswarm/beekeeper/internal/store"
@@ -147,9 +148,11 @@ func addServices(ctx context.Context, mgr manager.Manager, cfg *config.Config, l
 		probe.SetReady(current.Load() != nil)
 		probe.Readiness(w, r)
 	})
+	authenticate := auth.NewAuthenticator(verifier, cfg, clk)
+	mux.Handle("/mcp", mcpserver.New(current.Load, authenticate, m, log))
 	runnerapi.New(runnerapi.Options{
 		Coordinator: current.Load,
-		Auth:        auth.NewAuthenticator(verifier, cfg, clk),
+		Auth:        authenticate,
 		Clock:       clk,
 		Metrics:     m,
 		Log:         log,
