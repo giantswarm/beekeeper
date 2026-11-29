@@ -242,12 +242,11 @@ spec:
                 description: Progress is what the session has done so far.
                 properties:
                   firstPushAt:
-                    description: FirstPushAt is when the session first pushed to the
-                      forge.
+                    description: FirstPushAt is when the session first pushed to GitHub.
                     format: date-time
                     type: string
                   pushes:
-                    description: Pushes is the number of pushes to the forge.
+                    description: Pushes is the number of pushes to GitHub.
                     format: int32
                     type: integer
                   tokens:
