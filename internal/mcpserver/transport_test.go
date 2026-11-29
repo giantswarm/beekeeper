@@ -43,7 +43,7 @@ func TestStreamableHTTP(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if len(list.Tools) != 7 {
+			if len(list.Tools) != 8 {
 				t.Fatalf("got %d tools", len(list.Tools))
 			}
 			r, err := c.CallTool(ctx, mcp.CallToolRequest{Params: mcp.CallToolParams{Name: coordinator.OpListRunners}})

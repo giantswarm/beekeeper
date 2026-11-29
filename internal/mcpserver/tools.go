@@ -106,6 +106,14 @@ func (a call) offer(ctx context.Context, req mcp.CallToolRequest) (any, error) {
 	return a.c.Offer(ctx, a.caller, task)
 }
 
+func (a call) contextBundle(ctx context.Context, req mcp.CallToolRequest) (any, error) {
+	var args map[string]json.RawMessage
+	if err := bind(req, &args); err != nil {
+		return nil, err
+	}
+	return a.c.ContextBundle(ctx, a.caller, args)
+}
+
 func (a call) cancel(ctx context.Context, req mcp.CallToolRequest) (any, error) {
 	var args struct {
 		Handle string `json:"handle"`

@@ -72,6 +72,7 @@ type fixture struct {
 	handler http.Handler
 
 	member, principal, other, outsider string
+	examplePrincipal                   string
 }
 
 func newFixture(t *testing.T) *fixture {
@@ -80,6 +81,7 @@ func newFixture(t *testing.T) *fixture {
 installation: test
 oidc: {issuerURL: https://dex.example.io, audience: beekeeper}
 organizations:
+  - {name: example, namespace: agents-example, principal: {clientID: example-principal}}
   - {name: garden, namespace: org-garden, principal: {clientID: garden-principal}}
   - {name: other, namespace: org-other, principal: {clientID: other-principal}}
 `))
@@ -103,6 +105,7 @@ organizations:
 	exp := f.clk.Now().Add(time.Hour)
 	f.member, f.outsider = f.issuer.Person(alice, nil, exp), f.issuer.Person(userBob, nil, exp)
 	f.principal, f.other = f.issuer.Principal(clientID, exp), f.issuer.Principal("other-principal", exp)
+	f.examplePrincipal = f.issuer.Principal("example-principal", exp)
 	f.serve(f.issuer.Verifier(authtest.Audience, f.clk.Now))
 	return f
 }
@@ -183,7 +186,7 @@ func TestCatalogue(t *testing.T) {
 	f := newFixture(t)
 	var list mcp.ListToolsResult
 	f.result(t, f.principal, "tools/list", "{}", &list)
-	if len(list.Tools) != 7 {
+	if len(list.Tools) != 8 {
 		t.Fatalf("catalogue has %d tools", len(list.Tools))
 	}
 	for _, tc := range []struct {
@@ -192,7 +195,7 @@ func TestCatalogue(t *testing.T) {
 	}{
 		{coordinator.OpOfferTask, false, true}, {coordinator.OpCancelTask, false, true}, {coordinator.OpCapacity, true, false},
 		{coordinator.OpTask, true, false}, {coordinator.OpRegisterRunner, false, false}, {coordinator.OpDeregisterRunner, false, false},
-		{coordinator.OpListRunners, true, false},
+		{coordinator.OpListRunners, true, false}, {coordinator.OpContextBundle, true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			i := slices.IndexFunc(list.Tools, func(tool mcp.Tool) bool { return tool.Name == tc.name })
@@ -314,6 +317,7 @@ func TestAuthorizationRefusals(t *testing.T) {
 	handleArg := fmt.Sprintf(`{"handle":%q}`, handle)
 	f.success(t, f.member, coordinator.OpRegisterRunner, registerArgs)
 	for _, tc := range []struct{ name, token, tool, args, reason, detail string }{
+		{"member context bundle", f.member, coordinator.OpContextBundle, "{}", notPrincipal, string(auth.KindPrincipal)},
 		{"member offer", f.member, coordinator.OpOfferTask, offerArgs, notPrincipal, string(auth.KindPrincipal)},
 		{"member cancel", f.member, coordinator.OpCancelTask, handleArg, notPrincipal, string(auth.KindPrincipal)},
 		{"member capacity", f.member, coordinator.OpCapacity, probeArgs, notPrincipal, string(auth.KindPrincipal)},

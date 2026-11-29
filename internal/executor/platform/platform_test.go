@@ -671,3 +671,41 @@ func TestOpaqueAddressPolicyErrorIsNotReplayed(t *testing.T) {
 		t.Fatalf("policy refusal retried: %v", err)
 	}
 }
+
+func TestStartSessionContextBundle(t *testing.T) {
+	for _, tc := range []struct{ name, attached, want string }{
+		{"attached", `{"source":"attached fixture bundle"}`, `{"source":"attached fixture bundle"}`},
+		{"host", "", `{"description":"fixture bundle"}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLab(t)
+			o := offer
+			if tc.attached != "" {
+				o.Context = "reference unavailable on this host"
+				o.Bundle = json.RawMessage(tc.attached)
+			}
+			e := makeExecutor(t, l.cfg)
+			reports := make(chan runnerapi.SessionReport, 2)
+			if err := e.Start(caller(t.Context()), o, func(r runnerapi.SessionReport) { reports <- r }); err != nil {
+				t.Fatal(err)
+			}
+			receive(t, reports)
+			receive(t, l.edge.subscribed)
+			l.mu.Lock()
+			message := l.starts[0]["message"].(string)
+			l.mu.Unlock()
+			_, payload, _ := strings.Cut(message, "\n")
+			var got struct {
+				Offer  runnerapi.Offer
+				Bundle json.RawMessage
+			}
+			if err := json.Unmarshal([]byte(payload), &got); err != nil || string(got.Bundle) != tc.want || got.Offer.Bundle != nil {
+				t.Errorf("start_session message = %s", message)
+			}
+			l.edge.finish(complete, `{"summary":"done"}`)
+			if end := receive(t, reports); end.Phase != api.SessionSucceeded {
+				t.Fatalf("terminal report = %+v", end)
+			}
+		})
+	}
+}

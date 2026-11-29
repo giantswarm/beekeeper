@@ -6,6 +6,7 @@ by the configured OIDC issuer for Beekeeper's audience.
 
 | Tool | Caller | Arguments and result |
 | --- | --- | --- |
+| `context_bundle` | Organization principal | Supply `repo` and optional `issue`, `branch`, `culprit`, `pr` and `verdict`. Returns `bundle` and `contents`. |
 | `offer_task` | Organization principal | Supply `kind`, `class`, `subject` and an idempotency key. Returns `handle`, `state` and the placement `reason`. |
 | `cancel_task` | Organization principal | Supply `handle` and an optional `reason`. Returns `handle` and `state`. |
 | `capacity` | Organization principal | Supply `kind` and optional `fields`, `class` (default `starting`), `capabilities` and `harness`. Returns `available`, `gate`, `reason`, `runner`, `harness`, `subscription` and `provider`. |
@@ -31,7 +32,19 @@ organization. Optional offer arguments include `repo`, `branch`, `priority`,
 A field value may be a string or an array of strings. Extra arguments are
 passed to the session as inputs.
 
-The read-only tools are `capacity`, `task` and `list_runners`. A capacity
+The read-only, idempotent `context_bundle` tool takes a repository in
+`owner/name` form, a GitHub issue URL, a git branch name, a culprit (7–40 hex
+commit SHA or GitHub commit or PR URL), a positive PR number (integer or decimal
+string) and a JSON verdict. Only `repo` is required. An empty string or `null`
+omits an optional input. Pass `bundle` as the offer's `context`. It is a
+stateless `bk1.` reference encoding the inputs, limited to 4096 bytes.
+`contents` previews the version 1 bundle with its organization, inputs and up
+to five earlier tasks for that issue, newest first, including reported results
+and transcript locations. Without an issue the history is empty. Beekeeper
+rebuilds the contents at delivery. It drops older history and then shortens the
+newest summary to fit 16 KiB. A limited history sets `truncated` to `true`.
+
+The other read-only tools are `capacity`, `task` and `list_runners`. A capacity
 hold carries the same gate and reason as placement, including slot counts
 or pressure readings where applicable. Registration uses the same arguments
 and key rotation rules as the [runner API](runner-api.md#register-and-deregister).

@@ -46,7 +46,7 @@ A piece of agent work a run offered. The run follows its status.
 | `spec.fields` | The subject's board fields, matched against runners' focus. |
 | `spec.requires` | Capabilities, and optionally a harness, the runner must have. |
 | `spec.prefer` | A runner, a provider, a provider to avoid, and capabilities that go first among runners that fit. |
-| `spec.context` | A reference to the context bundle the runner fetches on accepting. |
+| `spec.context` | A `bk1.` reference from `context_bundle` travels with its assembled contents in the runner offer. The runner resolves other references through its host’s `contextFiles` map. |
 | `spec.deadline` | The latest time a session may start. |
 | `status.phase` | `Queued`, `Offered`, `Started`, `Running`, then one outcome: `Succeeded`, `Failed`, `Lost` (the heartbeat lease expired) or `Canceled`. An ended task never changes again: retries are new tasks, which the run decides on. |
 | `status.reason` | While queued, why it waits, naming the gate with its numbers, such as `no free slot with docker`. Once failed, why. |

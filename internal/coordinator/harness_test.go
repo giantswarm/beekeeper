@@ -100,7 +100,12 @@ type env struct {
 
 func newEnv(t *testing.T) *env {
 	t.Helper()
-	cfg, err := config.Parse([]byte(testConfig))
+	return newEnvWithConfig(t, testConfig)
+}
+
+func newEnvWithConfig(t *testing.T, raw string) *env {
+	t.Helper()
+	cfg, err := config.Parse([]byte(raw))
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -206,21 +206,7 @@ func (e *Executor) Cancel(ctx context.Context, task string) error {
 }
 
 func (e *Executor) prompt(ctx context.Context, offer runnerapi.Offer) ([]byte, error) {
-	var bundle json.RawMessage
-	if offer.Context != "" {
-		if e.resolve == nil {
-			return nil, errors.New("context bundle resolver required")
-		}
-		var err error
-		bundle, err = e.resolve(ctx, offer.Context)
-		if err != nil {
-			return nil, fmt.Errorf("resolve context bundle: %w", err)
-		}
-	}
-	data, err := json.Marshal(struct {
-		Offer  runnerapi.Offer `json:"offer"`
-		Bundle json.RawMessage `json:"bundle,omitempty"`
-	}{offer, bundle})
+	data, err := executor.TaskPayload(ctx, offer, e.resolve)
 	if err != nil {
 		return nil, err
 	}

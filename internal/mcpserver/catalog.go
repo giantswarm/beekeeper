@@ -12,7 +12,10 @@ func newTool(name, description string, options ...mcp.ToolOption) mcp.Tool {
 	return mcp.NewTool(name, append(opts, options...)...)
 }
 
-const schemaType = "type"
+const (
+	schemaType   = "type"
+	schemaString = "string"
+)
 
 var (
 	readOnly    = mcp.WithReadOnlyHintAnnotation(true)
@@ -20,12 +23,24 @@ var (
 	kindArg     = mcp.WithString("kind", mcp.Required(), mcp.MinLength(1))
 	classes     = mcp.Enum("incident", "repair", "continuing", "starting")
 	handleArg   = mcp.WithString("handle", mcp.Required(), mcp.MinLength(1))
-	stringType  = map[string]any{schemaType: "string"}
+	stringType  = map[string]any{schemaType: schemaString}
 	stringArray = map[string]any{schemaType: "array", "items": stringType}
 	fieldsArg   = mcp.WithObject("fields", mcp.Description("Subject fields matched against runner focus."),
 		mcp.AdditionalProperties(map[string]any{"oneOf": []any{stringType, stringArray}}))
-	capabilitiesArg = mcp.WithArray("capabilities", mcp.WithStringItems())
-	offerTool       = newTool(coordinator.OpOfferTask,
+	capabilitiesArg   = mcp.WithArray("capabilities", mcp.WithStringItems())
+	contextBundleTool = newTool(coordinator.OpContextBundle, "Preview organization task context and return its stateless reference.",
+		readOnly, idempotent, mcp.WithSchemaAdditionalProperties(false),
+		mcp.WithString("repo", mcp.Required(), mcp.Pattern(coordinator.ContextRepoPattern), mcp.Description("Repository in owner/name form.")),
+		mcp.WithAny("issue", nullableString, mcp.Pattern(coordinator.ContextIssuePattern), mcp.Description("Issue URL in https://github.com/owner/name/issues/number form.")),
+		mcp.WithAny("branch", nullableString, mcp.Description("Git branch name.")),
+		mcp.WithAny("culprit", nullableString, mcp.Pattern(coordinator.ContextCulpritPattern), mcp.Description("7–40 hex commit SHA or a GitHub commit or pull request URL.")),
+		mcp.WithAny("pr", func(s map[string]any) {
+			s[schemaType] = []string{"integer", schemaString, "null"}
+			s["minimum"] = 1
+			s["pattern"] = `^(0*[1-9][0-9]*|)$`
+		}, mcp.Description("Positive pull request number or decimal string.")),
+		mcp.WithAny("verdict", mcp.Description("Any JSON value. Empty strings and null omit optional arguments.")))
+	offerTool = newTool(coordinator.OpOfferTask,
 		"Offer an agent task. Supply its idempotency key in key or request metadata. Extra arguments are passed to the session.",
 		idempotent, mcp.WithString("key", mcp.MinLength(1)), kindArg, mcp.WithString("class", mcp.Required(), classes),
 		mcp.WithString("subject", mcp.Required(), mcp.MinLength(1)), mcp.WithString("repo"), mcp.WithString("branch"),
@@ -57,3 +72,7 @@ var (
 	listTool = newTool(coordinator.OpListRunners, "List runners in your organization.",
 		readOnly, mcp.WithString("organization", mcp.Description("Required for people. Defaults to the principal's organization.")))
 )
+
+func nullableString(s map[string]any) {
+	s[schemaType] = []string{schemaString, "null"}
+}

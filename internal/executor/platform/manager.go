@@ -12,6 +12,7 @@ import (
 	"github.com/mark3labs/mcp-go/mcp"
 	"google.golang.org/protobuf/encoding/protojson"
 
+	"github.com/giantswarm/beekeeper/internal/executor"
 	"github.com/giantswarm/beekeeper/pkg/runnerapi"
 )
 
@@ -59,21 +60,7 @@ func call(ctx context.Context, client ToolCaller, name string, args map[string]a
 }
 
 func (e *Executor) message(ctx context.Context, offer runnerapi.Offer) (string, error) {
-	var bundle json.RawMessage
-	if offer.Context != "" {
-		if e.config.ResolveContext == nil {
-			return "", errors.New("context bundle resolver required")
-		}
-		var err error
-		bundle, err = e.config.ResolveContext(ctx, offer.Context)
-		if err != nil {
-			return "", fmt.Errorf("resolve context bundle: %w", err)
-		}
-	}
-	data, err := json.Marshal(struct {
-		Offer  runnerapi.Offer `json:"offer"`
-		Bundle json.RawMessage `json:"bundle,omitempty"`
-	}{offer, bundle})
+	data, err := executor.TaskPayload(ctx, offer, e.config.ResolveContext)
 	if err != nil {
 		return "", err
 	}

@@ -59,6 +59,12 @@ func (c *Coordinator) Offer(ctx context.Context, caller auth.Caller, spec v1alph
 	if spec.Key == "" {
 		return TaskRef{}, fmt.Errorf("%w: a task needs an idempotency key", ErrInvalid)
 	}
+	// A reserved context must be valid even on an idempotent retry.
+	if strings.HasPrefix(spec.Context, contextPrefix) {
+		if _, err := decodeContextRef(spec.Context); err != nil {
+			return TaskRef{}, err
+		}
+	}
 	k := key{ns, Handle(ns, spec.Key)}
 	if t := c.tasks[k]; t != nil {
 		return ref(t), nil
@@ -270,10 +276,15 @@ func (c *Coordinator) view(t *task, now time.Time) TaskView {
 		fp := p.FirstPushAt.UTC()
 		v.FirstPush = &fp
 	}
-	if r := s.Result; r != nil {
-		v.Result = &ResultView{Summary: r.Summary, Commits: nonNil(r.Commits), Findings: nonNil(r.Findings), Questions: nonNil(r.Questions)}
-	}
+	v.Result = resultView(s.Result)
 	return v
+}
+
+func resultView(r *v1alpha1.Result) *ResultView {
+	if r == nil {
+		return nil
+	}
+	return &ResultView{Summary: r.Summary, Commits: nonNil(r.Commits), Findings: nonNil(r.Findings), Questions: nonNil(r.Questions)}
 }
 
 func nonNil(s []string) []string {
