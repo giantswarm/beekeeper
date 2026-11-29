@@ -362,6 +362,10 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request) {
 	w.WriteHeader(http.StatusOK)
 	enc := json.NewEncoder(w)
 	write := func(m runnerapi.Message) bool {
+		// A paused stream can resume with offers from the previous leader.
+		if h.o.Coordinator() != c {
+			return false
+		}
 		_ = rc.SetWriteDeadline(time.Now().Add(writeTimeout))
 		return enc.Encode(m) == nil && rc.Flush() == nil
 	}

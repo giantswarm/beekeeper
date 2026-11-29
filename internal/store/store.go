@@ -55,6 +55,7 @@ type Store struct {
 	client     client.Client
 	reader     client.Reader
 	namespaces []string
+	checkWrite func() error
 }
 
 // New returns a store that writes with c and loads with reader, which
@@ -62,6 +63,12 @@ type Store struct {
 // writes.
 func New(c client.Client, reader client.Reader, namespaces []string) *Store {
 	return &Store{client: c, reader: reader, namespaces: slices.Clone(namespaces)}
+}
+
+// WithWriteCheck returns a store that checks leadership before each API write.
+func (s Store) WithWriteCheck(check func() error) *Store {
+	s.checkWrite = check
+	return &s
 }
 
 // Load lists every resource in the namespaces.
@@ -98,6 +105,9 @@ func (s *Store) Create(ctx context.Context, obj client.Object) error {
 	if !copyStatus(obj, want) {
 		return nil
 	}
+	if err := s.guard(obj); err != nil {
+		return err
+	}
 	return s.client.Status().Update(ctx, obj)
 }
 
@@ -127,11 +137,14 @@ func (s *Store) Delete(ctx context.Context, obj client.Object) error {
 	return client.IgnoreNotFound(s.client.Delete(ctx, obj))
 }
 
-// guard refuses objects outside the organizations' namespaces.
+// guard checks the object's namespace and the writer's leadership.
 func (s *Store) guard(obj client.Object) error {
 	if !slices.Contains(s.namespaces, obj.GetNamespace()) {
 		return apierrors.NewForbidden(v1alpha1.GroupVersion.WithResource("").GroupResource(), obj.GetName(),
 			fmt.Errorf("namespace %q is no organization's", obj.GetNamespace()))
+	}
+	if s.checkWrite != nil {
+		return s.checkWrite()
 	}
 	return nil
 }

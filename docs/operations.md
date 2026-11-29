@@ -18,6 +18,8 @@ the runner API there. `beekeeper runner` is not built yet.
 - The Lease is `leaderElection.name` in `leaderElection.namespace`, by
   default `beekeeper` in Beekeeper's own namespace, with controller-runtime's
   defaults: a 15 s lease, renewed every 2 s.
+- After 10 s without a successful Lease renewal, the replica becomes unready,
+  stops serving coordinator requests and refuses coordinator writes.
 - A newly elected leader reads every Runner, AgentTask, AgentSession and
   Subscription of the organizations' namespaces from the API, and marks
   every runner disconnected: runners reconnect to it.

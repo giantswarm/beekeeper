@@ -28,6 +28,8 @@ import (
 	"k8s.io/client-go/rest"
 	kubetesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
+	"k8s.io/utils/clock"
+	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -68,19 +70,22 @@ func (r *replica) Add(service manager.Runnable) error {
 	return r.Manager.Add(service)
 }
 
-func startReplica(t *testing.T, id string, cfg *config.Config, leases *kubefake.Clientset, resources client.Client) *replica {
-	t.Helper()
-	opts, err := managerOptions(cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	opts.LeaderElectionResourceLockInterface = &resourcelock.LeaseLock{
-		LeaseMeta:  metav1.ObjectMeta{Namespace: opts.LeaderElectionNamespace, Name: opts.LeaderElectionID},
+func replicaLock(id string, election config.LeaderElection, leases *kubefake.Clientset) *resourcelock.LeaseLock {
+	return &resourcelock.LeaseLock{
+		LeaseMeta:  metav1.ObjectMeta{Namespace: election.Namespace, Name: election.Name},
 		Client:     leases.CoordinationV1(),
 		LockConfig: resourcelock.ResourceLockConfig{Identity: id},
 	}
-	opts.LeaseDuration = ptr.To(2 * time.Second)
-	opts.RenewDeadline = ptr.To(time.Second)
+}
+
+func startReplica(t *testing.T, cfg *config.Config, lock *resourcelock.LeaseLock, resources client.Client, clk clock.WithTickerAndDelayedExecution, renewDeadline time.Duration) *replica {
+	t.Helper()
+	lease := &fencedLease{Interface: lock, clock: clk, renewDeadline: renewDeadline}
+	opts, err := managerOptions(cfg, lease)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.LeaseDuration = ptr.To(2 * renewDeadline)
 	opts.RetryPeriod = ptr.To(100 * time.Millisecond)
 	mgr, err := ctrl.NewManager(&rest.Config{Host: "https://unused.invalid"}, opts)
 	if err != nil {
@@ -88,7 +93,7 @@ func startReplica(t *testing.T, id string, cfg *config.Config, leases *kubefake.
 	}
 	ctx, cancel := context.WithCancel(t.Context())
 	r := &replica{Manager: mgr, resources: resources, urls: map[string]string{}, stop: cancel, done: make(chan struct{})}
-	if err := addServices(ctx, r, cfg, slog.New(slog.DiscardHandler), prometheus.NewRegistry()); err != nil {
+	if err := addServices(ctx, r, cfg, lease, clk, slog.New(slog.DiscardHandler), prometheus.NewRegistry()); err != nil {
 		cancel()
 		t.Fatal(err)
 	}
@@ -112,6 +117,10 @@ func (r *replica) awaitExit(t *testing.T) {
 	}
 }
 
+// Keep speculative idle connections out of the handoff measurement. A TCP
+// connection opened without a request can consume the full HTTP drain timeout.
+var replicaHTTP = &http.Client{Transport: &http.Transport{DisableKeepAlives: true}}
+
 func expectStatus(t *testing.T, url string, status int) {
 	t.Helper()
 	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
@@ -121,7 +130,7 @@ func expectStatus(t *testing.T, url string, status int) {
 		if err != nil {
 			return false, err
 		}
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := replicaHTTP.Do(req)
 		if err != nil {
 			return false, nil
 		}
@@ -210,7 +219,8 @@ leaderElection: {namespace: election, name: runner-coordinator}
 		}
 	}
 
-	first := startReplica(t, "first", cfg, leases, resources)
+	clk := clocktesting.NewFakeClock(time.Now())
+	first := startReplica(t, cfg, replicaLock("first", cfg.LeaderElection, leases), resources, clk, 10*time.Second)
 	api := first.urls[cfg.Listen.API]
 	select {
 	case <-first.Elected():
@@ -221,7 +231,7 @@ leaderElection: {namespace: election, name: runner-coordinator}
 	expectStatus(t, api+ready, http.StatusServiceUnavailable)
 	close(load)
 	expectStatus(t, api+ready, http.StatusOK)
-	second := startReplica(t, "second", cfg, leases, resources)
+	second := startReplica(t, cfg, replicaLock("second", cfg.LeaderElection, leases), resources, clock.RealClock{}, time.Second)
 	standby := second.urls[cfg.Listen.API]
 	expectStatus(t, standby+"/healthz", http.StatusOK)
 	expectStatus(t, standby+ready, http.StatusServiceUnavailable)
@@ -236,7 +246,7 @@ leaderElection: {namespace: election, name: runner-coordinator}
 			t.Fatal(err)
 		}
 		req.Header.Set("Authorization", "Bearer "+iss.Person(who, []string{members}, time.Now().Add(time.Hour)))
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := replicaHTTP.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -255,7 +265,7 @@ leaderElection: {namespace: election, name: runner-coordinator}
 	}
 	register("bob@example.org", http.StatusForbidden)
 	key := register(alice, http.StatusCreated)
-	stream := func(base string) *http.Response {
+	stream := func(t *testing.T, base string) *http.Response {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+runnerapi.PathPrefix+runnerapi.PathStream, nil)
 		if err != nil {
@@ -263,7 +273,7 @@ leaderElection: {namespace: election, name: runner-coordinator}
 		}
 		req.Header.Set("Authorization", "Bearer "+key)
 		req.Header.Set(runnerapi.HostTokenHeader, iss.Person(alice, []string{members}, time.Now().Add(time.Hour)))
-		resp, err := http.DefaultClient.Do(req)
+		resp, err := replicaHTTP.Do(req)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -274,7 +284,46 @@ leaderElection: {namespace: election, name: runner-coordinator}
 		}
 		return resp
 	}
-	old := stream(api)
+	t.Run("stalled leader", func(t *testing.T) {
+		old := stream(t, api)
+		loseLease.Store(true)
+		defer loseLease.Store(false)
+		// Wake the stream's ping with the manager still elected and no
+		// successful renewal since the pause.
+		clk.Step(runnerapi.PingInterval)
+		for _, path := range []string{ready, runnerapi.PathPrefix + runnerapi.PathStream} {
+			req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, api+path, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp, err := replicaHTTP.Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusServiceUnavailable {
+				t.Errorf("stalled leader on %s: %s", path, resp.Status)
+			}
+			if path != ready && resp.Header.Get("Retry-After") == "" {
+				t.Error("fenced runner API response missing Retry-After")
+			}
+		}
+		if b, err := io.ReadAll(old.Body); err != nil || len(b) != 0 {
+			t.Fatalf("stale stream after hello: %q, %v", b, err)
+		}
+		// The stream's deferred Disconnect attempted to patch Connected to
+		// false before the handler returned. The store must refuse that write.
+		var runner v1alpha1.Runner
+		if err := resources.Get(t.Context(), client.ObjectKey{Namespace: orgNS, Name: "laptop"}, &runner); err != nil {
+			t.Fatal(err)
+		}
+		if !runner.Status.Connected {
+			t.Fatal("stale coordinator wrote the runner's disconnected status")
+		}
+	})
+	expectStatus(t, api+ready, http.StatusOK)
+	old := stream(t, api)
+	stopping := time.Now()
 	first.stop()
 	first.awaitExit(t)
 	if first.err != nil {
@@ -284,8 +333,13 @@ leaderElection: {namespace: election, name: runner-coordinator}
 		t.Fatalf("old stream didn't end at handoff: %q, %v", b, err)
 	}
 	expectStatus(t, standby+ready, http.StatusOK)
+	elapsed := time.Since(stopping)
+	t.Logf("successor ready %s after cancellation", elapsed)
+	if elapsed >= time.Second {
+		t.Errorf("graceful handoff took %s, want under 1s", elapsed)
+	}
 	holder("second")
-	stream(standby)
+	stream(t, standby)
 
 	loseLease.Store(true)
 	second.awaitExit(t)
@@ -330,7 +384,9 @@ leaderElection: {namespace: election, name: runner-coordinator}
 	if err != nil {
 		t.Fatal(err)
 	}
-	opts, err := managerOptions(cfg)
+	clk := clock.RealClock{}
+	lease := &fencedLease{clock: clk, renewDeadline: 10 * time.Second}
+	opts, err := managerOptions(cfg, lease)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -339,7 +395,7 @@ leaderElection: {namespace: election, name: runner-coordinator}
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := addServices(t.Context(), mgr, cfg, slog.New(slog.DiscardHandler), unregistering{ctrlmetrics.Registry, t}); err != nil {
+	if err := addServices(t.Context(), mgr, cfg, lease, clk, slog.New(slog.DiscardHandler), unregistering{ctrlmetrics.Registry, t}); err != nil {
 		t.Fatalf("addServices on controller-runtime's registry: %v", err)
 	}
 	families, err := ctrlmetrics.Registry.Gather()

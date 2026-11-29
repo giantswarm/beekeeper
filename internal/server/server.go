@@ -16,9 +16,11 @@ import (
 	"github.com/giantswarm/mcp-toolkit/httpx"
 	"github.com/go-logr/logr"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
+	"k8s.io/client-go/rest"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/leaderelection"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
@@ -40,7 +42,9 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("kubernetes client configuration: %w", err)
 	}
-	opts, err := managerOptions(cfg)
+	clk := clock.RealClock{}
+	lease := &fencedLease{clock: clk, renewDeadline: 10 * time.Second}
+	opts, err := managerOptions(cfg, lease)
 	if err != nil {
 		return err
 	}
@@ -48,32 +52,57 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("manager: %w", err)
 	}
-	if err := addServices(ctx, mgr, cfg, log, ctrlmetrics.Registry); err != nil {
+	// The manager provides the event recorder for its default Lease lock.
+	// It starts using the wrapper only in Start, after the lock is installed.
+	lease.Interface, err = leaderelection.NewResourceLock(rest.CopyConfig(restConfig), mgr, leaderelection.Options{
+		LeaderElection:          true,
+		LeaderElectionNamespace: opts.LeaderElectionNamespace,
+		LeaderElectionID:        opts.LeaderElectionID,
+		RenewDeadline:           lease.renewDeadline,
+	})
+	if err != nil {
+		return fmt.Errorf("coordinator Lease: %w", err)
+	}
+	if err := addServices(ctx, mgr, cfg, lease, clk, log, ctrlmetrics.Registry); err != nil {
 		return err
 	}
 	log.Info("serving", "api", cfg.Listen.API, "metrics", cfg.Listen.Metrics, "installation", cfg.Installation)
 	return mgr.Start(ctx)
 }
 
-func managerOptions(cfg *config.Config) (ctrl.Options, error) {
+func managerOptions(cfg *config.Config, lease *fencedLease) (ctrl.Options, error) {
 	scheme, err := store.NewScheme()
 	if err != nil {
 		return ctrl.Options{}, err
 	}
 	return ctrl.Options{
-		Scheme:                        scheme,
-		Cache:                         store.CacheOptions(cfg.Namespaces()),
-		Metrics:                       metricsserver.Options{BindAddress: "0"},
-		HealthProbeBindAddress:        "0",
-		LeaderElection:                true,
-		LeaderElectionID:              cfg.LeaderElection.Name,
-		LeaderElectionNamespace:       cfg.LeaderElection.Namespace,
-		LeaderElectionReleaseOnCancel: true,
+		Scheme:                              scheme,
+		Cache:                               store.CacheOptions(cfg.Namespaces()),
+		Metrics:                             metricsserver.Options{BindAddress: "0"},
+		HealthProbeBindAddress:              "0",
+		LeaderElection:                      true,
+		LeaderElectionID:                    cfg.LeaderElection.Name,
+		LeaderElectionNamespace:             cfg.LeaderElection.Namespace,
+		LeaderElectionReleaseOnCancel:       true,
+		LeaderElectionResourceLockInterface: lease,
+		RenewDeadline:                       &lease.renewDeadline,
 	}, nil
 }
 
-func addServices(ctx context.Context, mgr manager.Manager, cfg *config.Config, log *slog.Logger, reg ctrlmetrics.RegistererGatherer) error {
-	clk := clock.RealClock{}
+// currentCoordinator publishes the elected coordinator only while its Lease is fresh.
+type currentCoordinator struct {
+	ptr   atomic.Pointer[coordinator.Coordinator]
+	lease *fencedLease
+}
+
+func (c *currentCoordinator) Load() *coordinator.Coordinator {
+	if c.lease.check() != nil {
+		return nil
+	}
+	return c.ptr.Load()
+}
+
+func addServices(ctx context.Context, mgr manager.Manager, cfg *config.Config, lease *fencedLease, clk clock.WithTickerAndDelayedExecution, log *slog.Logger, reg ctrlmetrics.RegistererGatherer) error {
 	issuerClient, err := auth.HTTPClient(cfg.OIDC.CAFile)
 	if err != nil {
 		return err
@@ -85,14 +114,13 @@ func addServices(ctx context.Context, mgr manager.Manager, cfg *config.Config, l
 
 	// controller-runtime's registry already serves the Go and process metrics.
 	m := metrics.New(reg)
-	var current atomic.Pointer[coordinator.Coordinator]
+	current := currentCoordinator{lease: lease}
 	reg.MustRegister(coordinator.NewCollector(current.Load))
 
-	probes := health.New()
 	coordinate := func(ctx context.Context) error {
 		c, err := coordinator.Start(ctx, coordinator.Options{
 			Config:  cfg,
-			Store:   store.New(mgr.GetClient(), mgr.GetAPIReader(), cfg.Namespaces()),
+			Store:   store.New(mgr.GetClient(), mgr.GetAPIReader(), cfg.Namespaces()).WithWriteCheck(lease.check),
 			Access:  auth.NewSubjectAccessReviewer(mgr.GetClient(), cfg.HostAccess),
 			Clock:   clk,
 			Metrics: m,
@@ -101,12 +129,10 @@ func addServices(ctx context.Context, mgr manager.Manager, cfg *config.Config, l
 		if err != nil {
 			return fmt.Errorf("start the coordinator: %w", err)
 		}
-		current.Store(c)
-		probes.SetReady(true)
+		current.ptr.Store(c)
 		log.Info("elected: coordinating")
 		<-ctx.Done()
-		probes.SetReady(false)
-		current.Store(nil)
+		current.ptr.Store(nil)
 		c.Stop()
 		return nil
 	}
@@ -115,7 +141,12 @@ func addServices(ctx context.Context, mgr manager.Manager, cfg *config.Config, l
 	}
 
 	mux := http.NewServeMux()
-	probes.Mount(mux)
+	mux.HandleFunc("/healthz", health.New().Liveness)
+	mux.HandleFunc("/readyz", func(w http.ResponseWriter, r *http.Request) {
+		probe := health.New()
+		probe.SetReady(current.Load() != nil)
+		probe.Readiness(w, r)
+	})
 	runnerapi.New(runnerapi.Options{
 		Coordinator: current.Load,
 		Auth:        auth.NewAuthenticator(verifier, cfg, clk),
