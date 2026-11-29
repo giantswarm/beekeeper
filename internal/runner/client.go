@@ -35,9 +35,16 @@ func isStatus(err error, code int) bool {
 	return errors.As(err, &res) && res.code == code
 }
 
+// hostTokenRefused reports a refusal of the host token itself, which a
+// renewed host token file ends.
+func hostTokenRefused(err error) bool {
+	var res *responseError
+	return errors.As(err, &res) && res.code == http.StatusForbidden && res.reason == api.ReasonHostTokenInvalid
+}
+
 func retryable(err error) bool {
 	var res *responseError
-	return !errors.As(err, &res) || res.code >= 500 || res.code == http.StatusTooManyRequests
+	return !errors.As(err, &res) || res.code >= 500 || res.code == http.StatusTooManyRequests || hostTokenRefused(err)
 }
 
 func (c client) request(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {

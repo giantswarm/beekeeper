@@ -82,8 +82,7 @@ func Run(ctx context.Context, cfg Config, exec executor.Executor, log *slog.Logg
 		if ctx.Err() != nil {
 			break
 		}
-		var res *responseError
-		if errors.As(err, &res) && res.code == http.StatusForbidden && res.reason == api.ReasonHostTokenInvalid {
+		if hostTokenRefused(err) {
 			hostTokenDelay = p.waitForHostToken(ctx, w, hostTokenDelay)
 			continue
 		}

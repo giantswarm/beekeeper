@@ -256,6 +256,42 @@ func TestHostTokenRefusalWaitsForRenewal(t *testing.T) {
 	}
 }
 
+func TestHostTokenRefusalKeepsSessionWithinLease(t *testing.T) {
+	var reports atomic.Int32
+	accepted := make(chan struct{})
+	run(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case api.PathPrefix + api.PathStream:
+			w.Header().Set("Content-Type", api.StreamContentType)
+			_, _ = io.WriteString(w, "{\"type\":\"hello\",\"heartbeatInterval\":\"100ms\",\"lease\":\"5s\"}\n")
+			_ = json.NewEncoder(w).Encode(api.Message{Type: api.MessageOffer, Offer: &api.Offer{Task: task}})
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case api.PathPrefix + api.PathAnswer:
+			_ = json.NewEncoder(w).Encode(api.AnswerResponse{Session: task + "-1"})
+		case api.PathPrefix + api.PathSession:
+			var v api.SessionReport
+			if err := json.NewDecoder(r.Body).Decode(&v); err != nil || v.Phase.Ended() {
+				t.Errorf("session report %+v, %v", v, err)
+				return
+			}
+			// The host token stops verifying for two reports, then is renewed.
+			if reports.Add(1) <= 2 {
+				w.Header().Set("Content-Type", "application/problem+json")
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, `{"reason":"host_token_invalid"}`)
+				return
+			}
+			select {
+			case <-accepted:
+			default:
+				close(accepted)
+			}
+		}
+	})
+	_ = next(t, accepted)
+}
+
 func TestOtherForbiddenResponsesStopRunner(t *testing.T) {
 	for _, body := range []string{`{"reason":"host_mismatch"}`, `{"detail":"host_token_invalid"}`, "Forbidden"} {
 		t.Run(body, func(t *testing.T) {
