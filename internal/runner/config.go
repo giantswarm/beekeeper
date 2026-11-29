@@ -2,6 +2,8 @@
 package runner
 
 import (
+	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -15,10 +17,12 @@ import (
 
 // Config names the coordinator and files owned by this runner's host.
 type Config struct {
-	ServerURL     string `json:"serverURL"`
-	KeyFile       string `json:"keyFile"`
-	HostTokenFile string `json:"hostTokenFile"`
-	ReadingsFile  string `json:"readingsFile"`
+	ServerURL      string            `json:"serverURL"`
+	KeyFile        string            `json:"keyFile"`
+	HostTokenFile  string            `json:"hostTokenFile"`
+	ReadingsFile   string            `json:"readingsFile"`
+	ExecutorConfig json.RawMessage   `json:"executorConfig,omitempty"`
+	ContextFiles   map[string]string `json:"contextFiles,omitempty"`
 }
 
 func Load(path string) (Config, error) {
@@ -38,7 +42,24 @@ func Load(path string) (Config, error) {
 			*file = filepath.Join(filepath.Dir(path), *file)
 		}
 	}
+	for ref, file := range cfg.ContextFiles {
+		if file == "" || ref == "" {
+			return cfg, errors.New("contextFiles requires a nonempty reference and path")
+		}
+		if !filepath.IsAbs(file) {
+			cfg.ContextFiles[ref] = filepath.Join(filepath.Dir(path), file)
+		}
+	}
 	return cfg, nil
+}
+
+// ResolveContext reads only a bundle explicitly mapped by the host.
+func (c Config) ResolveContext(_ context.Context, ref string) (json.RawMessage, error) {
+	path, ok := c.ContextFiles[ref]
+	if !ok {
+		return nil, errors.New("unknown context bundle reference")
+	}
+	return os.ReadFile(path) // #nosec G304 -- only host-configured paths are read.
 }
 
 func (c Config) validate() error {

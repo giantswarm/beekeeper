@@ -23,6 +23,9 @@ The built-in `fake` executor holds an accepted task for one second, then reports
 `Succeeded` with a synthetic result. It supports cancellation. It is the default
 for this release and is intended for testing placement.
 
+Use `--executor local` to run sessions on the host's Docker Engine.
+See the [local executor configuration](local-executor.md#host-setup).
+
 ## Publish host observations
 
 The host publishes a snapshot to `readingsFile` at startup and replaces it

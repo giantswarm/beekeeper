@@ -1,7 +1,9 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -14,6 +16,7 @@ import (
 
 	"github.com/giantswarm/beekeeper/internal/executor"
 	"github.com/giantswarm/beekeeper/internal/executor/fake"
+	"github.com/giantswarm/beekeeper/internal/executor/local"
 	"github.com/giantswarm/beekeeper/internal/runner"
 )
 
@@ -22,14 +25,36 @@ import (
 // audiences). The runner key and the organization's principal are never
 // executor credentials.
 var executorFactories = map[string]func(runner.Config) (executor.Executor, error){
-	"fake": func(runner.Config) (executor.Executor, error) { return fake.New(time.Second), nil },
+	"fake":  func(runner.Config) (executor.Executor, error) { return fake.New(time.Second), nil },
+	"local": newLocalExecutor,
+}
+
+func decodeExecutorConfig(cfg runner.Config, out any) error {
+	if len(cfg.ExecutorConfig) == 0 {
+		return errors.New("executorConfig is required")
+	}
+	decoder := json.NewDecoder(bytes.NewReader(cfg.ExecutorConfig))
+	decoder.DisallowUnknownFields()
+	return decoder.Decode(out)
+}
+
+func newLocalExecutor(cfg runner.Config) (executor.Executor, error) {
+	var settings local.Config
+	if err := decodeExecutorConfig(cfg, &settings); err != nil {
+		return nil, err
+	}
+	if len(settings.Profiles) == 0 {
+		return nil, errors.New("at least one local profile is required")
+	}
+	settings.ResolveContext = cfg.ResolveContext
+	return local.New(settings)
 }
 
 func runRunner(args []string, stderr io.Writer) int {
 	fs := flag.NewFlagSet("runner", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	path := fs.String("config", "", "the runner configuration file (YAML)")
-	name := fs.String("executor", "fake", "session executor (fake)")
+	name := fs.String("executor", "fake", "session executor (fake, local)")
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return 0

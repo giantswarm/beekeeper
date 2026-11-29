@@ -6,6 +6,29 @@ An accepting runner calls `local.New` once and `Start` for each accepted offer. 
 
 Use a local Linux Docker Engine with read-only image mounts (tested with Engine 29.10). Run one runner OS account per organization, with its own private session directory, git credential helper, public git author identity and provider subscriptions.
 
+Select the executor with `beekeeper runner --config runner.yaml --executor local`.
+Add the following fields to the [runner configuration](runner.md). Set an
+absolute session directory and point the model origin at the host's authenticated
+provider gateway. Use the profile names advertised when registering the runner.
+
+```yaml
+executorConfig:
+  directory: /var/lib/beekeeper/sessions
+  gitName: Example Host
+  gitEmail: host@example.org
+  profiles:
+    - harness: codex
+      subscription: codex-work
+      provider: openai
+      model: gpt-5
+      origin: http://127.0.0.1:8080
+contextFiles:
+  implementation-brief: bundles/implementation.json
+```
+
+The optional `contextFiles` map binds offer context references to JSON files
+chosen by the host. Relative paths are resolved from the runner configuration.
+
 A profile selects the exact `(harness, subscription, provider)` advertised by the runner. Supply its model ID and model API origin. An authenticated gateway on the host's loopback address can back the origin. A profile can also supply an authenticating HTTP transport for a remote HTTPS endpoint. Codex speaks the Responses API. Claude Code and OMP speak the Messages API. Set the runner's context resolver when offers carry bundle references.
 
 The defaults in [docker.go](../internal/executor/local/docker.go) pin Claude, Codex and OMP to the platform harnesses from release 1.33.2 and the network toolchain to 0.1.0. Pre-pull the configured references with `docker pull <image>@sha256:<digest>`. To track an installation's versions, set the profile's image and named toolchain references to the digests from that installation. Docker mounts each toolchain read-only at `/opt/kagent/tools/<name>` and appends its `bin` directory to PATH. Agy needs a platform image before it can be advertised here.

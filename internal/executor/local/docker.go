@@ -19,7 +19,7 @@ import (
 type Profile struct {
 	Harness, Subscription, Provider string
 	Model, Origin                   string
-	Transport                       http.RoundTripper
+	Transport                       http.RoundTripper `json:"-"`
 	// Image and Toolchains override the local platform pins when an installation upgrades.
 	Image      string
 	Toolchains map[string]string

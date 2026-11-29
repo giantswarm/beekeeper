@@ -29,9 +29,9 @@ type Config struct {
 	GitName, GitEmail string
 	// GitTransport carries the host-authenticated request to GitHub.
 	// Nil uses the default HTTPS transport.
-	GitTransport http.RoundTripper
+	GitTransport http.RoundTripper `json:"-"`
 	// ResolveContext reads the already-authorized context bundle by reference.
-	ResolveContext func(context.Context, string) (json.RawMessage, error)
+	ResolveContext func(context.Context, string) (json.RawMessage, error) `json:"-"`
 }
 
 // Executor owns only the sessions running on this machine.
