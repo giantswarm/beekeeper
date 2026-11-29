@@ -1,8 +1,10 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"fmt"
 	"net/http"
@@ -11,7 +13,9 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"sync/atomic"
+	"syscall"
 	"testing"
 	"time"
 
@@ -28,9 +32,24 @@ import (
 
 type completingEdge struct {
 	pb.UnimplementedA2AServiceServer
+	subscribed chan struct{}
+	finish     chan struct{}
 }
 
-func (completingEdge) SubscribeToTask(req *pb.SubscribeToTaskRequest, stream grpc.ServerStreamingServer[pb.StreamResponse]) error {
+func (e *completingEdge) SubscribeToTask(req *pb.SubscribeToTaskRequest, stream grpc.ServerStreamingServer[pb.StreamResponse]) error {
+	if req.GetId() != "turn" || req.GetTenant() != "org-example/builder" {
+		return fmt.Errorf("unexpected subscription to %s/%s", req.GetTenant(), req.GetId())
+	}
+	select {
+	case e.subscribed <- struct{}{}:
+	case <-stream.Context().Done():
+		return stream.Context().Err()
+	}
+	select {
+	case <-e.finish:
+	case <-stream.Context().Done():
+		return stream.Context().Err()
+	}
 	return stream.Send(&pb.StreamResponse{Payload: &pb.StreamResponse_StatusUpdate{StatusUpdate: &pb.TaskStatusUpdateEvent{
 		TaskId: req.Id, ContextId: "session", Status: &pb.TaskStatus{State: pb.TaskState_TASK_STATE_COMPLETED,
 			Message: &pb.Message{Parts: []*pb.Part{{Content: &pb.Part_Text{Text: "finished"}}}}},
@@ -51,7 +70,9 @@ func TestPlatformExecutorFactory(t *testing.T) {
 			t.Fatal("invalid fixture CA")
 		}
 		x509.SetFallbackRoots(roots)
-		runPlatformOffer(t, path)
+		if code := runRunner([]string{"--executor", "platform", "--config", path}, os.Stderr); code != 0 {
+			t.Fatalf("platform runner exited with code %d", code)
+		}
 		return
 	}
 	for _, access := range []executor.GitAccess{executor.GitNone, executor.GitWrite} {
@@ -94,9 +115,8 @@ executorConfig:
 	}
 }
 
-// platformFactoryOffer serves fixture managers in this process and runs one
-// offer through the factory in a child. Under none the session starts with
-// noWorkspace and no grant; under write with the workspace grant.
+// The first runner receives the only offer. After SIGTERM a fresh runner
+// reads the same state directory and reports the original turn's outcome.
 func platformFactoryOffer(t *testing.T, configEnv string, access executor.GitAccess) {
 	t.Helper()
 	dir := t.TempDir()
@@ -131,8 +151,9 @@ func platformFactoryOffer(t *testing.T, configEnv string, access executor.GitAcc
 		mux.Handle("/"+tool, server.NewStreamableHTTPServer(manager))
 	}
 	edge := grpc.NewServer()
-	pb.RegisterA2AServiceServer(edge, completingEdge{})
-	defer edge.Stop()
+	turn := &completingEdge{subscribed: make(chan struct{}), finish: make(chan struct{})}
+	pb.RegisterA2AServiceServer(edge, turn)
+	t.Cleanup(edge.Stop)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		service := r.URL.Path[1:]
 		var handler http.Handler = mux
@@ -147,12 +168,45 @@ func platformFactoryOffer(t *testing.T, configEnv string, access executor.GitAcc
 	}))
 	srv.EnableHTTP2 = true
 	srv.StartTLS()
-	defer srv.Close()
+	t.Cleanup(srv.Close)
 	write("ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+	var streams, answers atomic.Int32
+	outcomes := make(chan runnerapi.SessionReport, 1)
+	coord := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case runnerapi.PathPrefix + runnerapi.PathStream:
+			w.Header().Set("Content-Type", runnerapi.StreamContentType)
+			_, _ = fmt.Fprintln(w, `{"type":"hello","runner":"test","heartbeatInterval":"1s","lease":"3s"}`)
+			if streams.Add(1) == 1 {
+				offer := runnerapi.Offer{Task: "task", Harness: "codex", Subscription: "work", Provider: "openai"}
+				_ = json.NewEncoder(w).Encode(runnerapi.Message{Type: runnerapi.MessageOffer, Offer: &offer})
+			}
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case runnerapi.PathPrefix + runnerapi.PathAnswer:
+			answers.Add(1)
+			_ = json.NewEncoder(w).Encode(runnerapi.AnswerResponse{Session: "task-1"})
+		case runnerapi.PathPrefix + runnerapi.PathSession:
+			var report runnerapi.SessionReport
+			if err := json.NewDecoder(r.Body).Decode(&report); err != nil {
+				t.Error(err)
+			} else if report.Phase.Ended() {
+				outcomes <- report
+			}
+		case runnerapi.PathPrefix + runnerapi.PathStatus:
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(coord.Close)
+	write("runner.key", []byte("fixture-runner"))
+	write("host.token", []byte("fixture-host"))
+	write("readings.yaml", []byte("pressure: {}"))
 	path := write("runner.yaml", fmt.Appendf(nil, `serverURL: %q
-keyFile: unused
-hostTokenFile: unused
-readingsFile: unused
+keyFile: runner.key
+hostTokenFile: host.token
+readingsFile: readings.yaml
 git: {access: %s}
 executorConfig:
   organization: example
@@ -163,59 +217,62 @@ executorConfig:
   workspaceManager: {url: %q, tokenFile: %q}
   a2a: {url: %q, tokenFile: %q}
 `,
-		srv.URL, access, filepath.Join(dir, "state"), srv.URL+"/start_session", write("agent.token", []byte("fixture-start_session")),
+		coord.URL, access, filepath.Join(dir, "state"), srv.URL+"/start_session", write("agent.token", []byte("fixture-start_session")),
 		srv.URL+"/authorize_workspace", write("workspace.token", []byte("fixture-authorize_workspace")),
 		srv.URL, write("a2a.token", []byte("fixture-a2a"))))
+	for attempt := range 2 {
+		stop := startPlatformRunner(t, configEnv, path)
+		select {
+		case <-turn.subscribed:
+		case <-time.After(10 * time.Second):
+			t.Fatal("runner did not subscribe to the turn")
+		}
+		if attempt == 1 {
+			close(turn.finish)
+			select {
+			case r := <-outcomes:
+				if r.Task != "task" || r.Phase != api.SessionSucceeded || r.Result == nil || r.Result.Summary != "finished" {
+					t.Fatalf("terminal report = %+v", r)
+				}
+			case <-time.After(10 * time.Second):
+				t.Fatal("restarted runner did not deliver the outcome")
+			}
+		}
+		stop()
+	}
+	if streams.Load() != 2 || answers.Load() != 1 || len(starts) != 1 {
+		t.Fatalf("streams %d, answers %d, starts %d", streams.Load(), answers.Load(), len(starts))
+	}
+	args := <-starts
+	grant, hasGrant := args["workspaceGrant"]
+	if granted && (grant != "test" || args["noWorkspace"] != nil || authorizations.Load() != 1) ||
+		!granted && (hasGrant || args["noWorkspace"] != true || authorizations.Load() != 0) {
+		t.Fatalf("start_session: grant %v, noWorkspace %v, authorizations %d", hasGrant, args["noWorkspace"], authorizations.Load())
+	}
+}
+
+func startPlatformRunner(t *testing.T, configEnv, path string) func() {
+	t.Helper()
 	binary, err := os.Executable()
 	if err != nil {
 		t.Fatal(err)
 	}
-	cmd := exec.CommandContext(t.Context(), binary, "-test.run=^TestPlatformExecutorFactory$", "-test.timeout=30s") // #nosec G204 -- this test binary.
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	cmd := exec.CommandContext(ctx, binary, "-test.run=^TestPlatformExecutorFactory$", "-test.timeout=30s") // #nosec G204 -- this test binary.
 	cmd.Env = append(os.Environ(), configEnv+"="+path, "GODEBUG="+os.Getenv("GODEBUG")+",x509usefallbackroots=1")
-	if output, err := cmd.CombinedOutput(); err != nil {
-		t.Fatalf("platform factory: %v\n%s", err, output)
+	var output bytes.Buffer
+	cmd.Stdout, cmd.Stderr = &output, &output
+	if err := cmd.Start(); err != nil {
+		cancel()
+		t.Fatal(err)
 	}
-	select {
-	case args := <-starts:
-		grant, hasGrant := args["workspaceGrant"]
-		if granted && (grant != "test" || args["noWorkspace"] != nil || authorizations.Load() != 1) ||
-			!granted && (hasGrant || args["noWorkspace"] != true || authorizations.Load() != 0) {
-			t.Fatalf("start_session: grant %v, noWorkspace %v, authorizations %d", hasGrant, args["noWorkspace"], authorizations.Load())
+	stop := sync.OnceFunc(func() {
+		defer cancel()
+		_ = cmd.Process.Signal(syscall.SIGTERM)
+		if err := cmd.Wait(); err != nil {
+			t.Errorf("platform runner: %v\n%s", err, &output)
 		}
-	default:
-		t.Fatal("start_session was not called")
-	}
-}
-
-func runPlatformOffer(t *testing.T, path string) {
-	t.Helper()
-	cfg, err := runner.Load(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	e, err := executorFactories["platform"](cfg)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = e.(*platformHost).Close() })
-	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-	defer cancel()
-	reports := make(chan runnerapi.SessionReport, 2)
-	offer := runnerapi.Offer{Task: "task", Harness: "codex", Subscription: "work", Provider: "openai"}
-	if err := e.Start(ctx, offer, func(r runnerapi.SessionReport) { reports <- r }); err != nil {
-		t.Fatal(err)
-	}
-	for {
-		select {
-		case r := <-reports:
-			if r.Phase.Ended() {
-				if r.Task != offer.Task || r.Phase != api.SessionSucceeded || r.Result == nil || r.Result.Summary != "finished" {
-					t.Fatalf("terminal report = %+v", r)
-				}
-				return
-			}
-		case <-ctx.Done():
-			t.Fatal(ctx.Err())
-		}
-	}
+	})
+	t.Cleanup(stop)
+	return stop
 }

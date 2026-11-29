@@ -383,10 +383,12 @@ func TestNewRejectsGitAccess(t *testing.T) {
 	}
 }
 
-func TestResumeSettledTurn(t *testing.T) {
-	l := newLab(t)
+// Leave a durable record for the next executor while the remote turn keeps running.
+func detachFromTurn(t *testing.T, l *lab) {
+	t.Helper()
 	e := makeExecutor(t, l.cfg)
 	ctx, detach := context.WithCancel(caller(t.Context()))
+	defer detach()
 	reports := make(chan runnerapi.SessionReport, 4)
 	if err := e.Start(ctx, offer, func(r runnerapi.SessionReport) { reports <- r }); err != nil {
 		t.Fatal(err)
@@ -398,6 +400,35 @@ func TestResumeSettledTurn(t *testing.T) {
 	if l.edge.cancels.Load() != 0 {
 		t.Fatal("shutdown canceled the remote turn")
 	}
+}
+
+func TestResumeWorkingTurn(t *testing.T) {
+	l := newLab(t)
+	detachFromTurn(t, l)
+	var restarted executor.Resumer = makeExecutor(t, l.cfg)
+	tasks, err := restarted.Pending()
+	if err != nil || !slices.Equal(tasks, []string{taskName}) {
+		t.Fatalf("pending %v, %v", tasks, err)
+	}
+	reports := make(chan runnerapi.SessionReport, 2)
+	if err := restarted.Resume(caller(t.Context()), tasks[0], func(r runnerapi.SessionReport) { reports <- r }); err != nil {
+		t.Fatal(err)
+	}
+	if r := receive(t, reports); r.Phase != api.SessionRunning || r.Task != taskName {
+		t.Fatalf("resumed report: %+v", r)
+	}
+	receive(t, l.edge.subscribed)
+	l.edge.finish(complete, "finished after restart")
+	r := receive(t, reports)
+	if r.Phase != api.SessionSucceeded || r.Result == nil || r.Result.Summary != "finished after restart" ||
+		len(l.requests) != 1 || l.authorizations.Load() != 1 {
+		t.Fatalf("resumed outcome: %+v, starts %d, authorizations %d", r, len(l.requests), l.authorizations.Load())
+	}
+}
+
+func TestResumeSettledTurn(t *testing.T) {
+	l := newLab(t)
+	detachFromTurn(t, l)
 	l.edge.finish(failed, "failed while disconnected")
 	restarted := makeExecutor(t, l.cfg)
 	pending, err := restarted.Pending()
@@ -408,6 +439,7 @@ func TestResumeSettledTurn(t *testing.T) {
 	if err != nil || strings.Contains(string(data), grantValue) || strings.Contains(string(data), "fixture bundle") {
 		t.Fatal("unexpected durable record")
 	}
+	reports := make(chan runnerapi.SessionReport, 2)
 	if err := restarted.Resume(caller(t.Context()), taskName, func(r runnerapi.SessionReport) { reports <- r }); err != nil {
 		t.Fatal(err)
 	}

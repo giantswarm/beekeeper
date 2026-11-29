@@ -66,6 +66,7 @@ type live struct {
 }
 
 var _ executor.Executor = (*Executor)(nil)
+var _ executor.Resumer = (*Executor)(nil)
 
 func New(cfg Config) (*Executor, error) {
 	if cfg.Organization == "" || cfg.StateDir == "" || cfg.AgentManager == nil || cfg.WorkspaceManager == nil || cfg.A2A == nil || len(cfg.Profiles) == 0 {
