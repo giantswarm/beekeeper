@@ -3,6 +3,7 @@
     "type": "object",
     "required": [
         "service",
+        "networkPolicy",
         "config"
     ],
     "additionalProperties": false,
@@ -277,6 +278,157 @@
         "managementCluster": {
             "type": "string"
         },
+        "networkPolicy": {
+            "type": "object",
+            "required": [
+                "enabled",
+                "muster",
+                "gateway",
+                "prometheus",
+                "dns",
+                "kubeAPIPort",
+                "dexBackend"
+            ],
+            "additionalProperties": false,
+            "properties": {
+                "dexBackend": {
+                    "type": "object",
+                    "description": "Select the issuer's backend pods when its DNS name resolves to a Cilium-managed Service. By default the policy selects the exact hostname and HTTPS port from config.oidc.issuerURL.",
+                    "required": [
+                        "enabled",
+                        "namespace",
+                        "podLabels",
+                        "port"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                        "enabled": {
+                            "type": "boolean"
+                        },
+                        "namespace": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "podLabels": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            },
+                            "minProperties": 1
+                        },
+                        "port": {
+                            "type": "integer",
+                            "maximum": 65535,
+                            "minimum": 1
+                        }
+                    }
+                },
+                "dns": {
+                    "type": "object",
+                    "description": "Resolver used by the coordinator. Only the issuer's hostname may be queried.",
+                    "required": [
+                        "namespace",
+                        "podLabels",
+                        "port"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                        "namespace": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "podLabels": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            },
+                            "minProperties": 1
+                        },
+                        "port": {
+                            "type": "integer",
+                            "maximum": 65535,
+                            "minimum": 1
+                        }
+                    }
+                },
+                "enabled": {
+                    "type": "boolean",
+                    "description": "Install both coordinator policies. Requires Cilium with HTTP and DNS policy support."
+                },
+                "gateway": {
+                    "type": "object",
+                    "description": "Gateway data-plane pods that forward authenticated runner requests.",
+                    "required": [
+                        "namespace",
+                        "podLabels"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                        "namespace": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "podLabels": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            },
+                            "minProperties": 1
+                        }
+                    }
+                },
+                "kubeAPIPort": {
+                    "type": "integer",
+                    "description": "TCP target port of Cilium's kube-apiserver entity after Service translation.",
+                    "maximum": 65535,
+                    "minimum": 1
+                },
+                "muster": {
+                    "type": "object",
+                    "description": "Caller of the MCP endpoint.",
+                    "required": [
+                        "namespace",
+                        "podLabels"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                        "namespace": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "podLabels": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            },
+                            "minProperties": 1
+                        }
+                    }
+                },
+                "prometheus": {
+                    "type": "object",
+                    "description": "Scraper of the coordinator's metrics listener.",
+                    "required": [
+                        "namespace",
+                        "podLabels"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                        "namespace": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "podLabels": {
+                            "type": "object",
+                            "additionalProperties": {
+                                "type": "string"
+                            },
+                            "minProperties": 1
+                        }
+                    }
+                }
+            }
+        },
         "oidcCABundle": {
             "type": "string",
             "description": "Public PEM certificates to trust for OIDC discovery and JWKS in addition to the system roots."
@@ -345,7 +497,7 @@
                 },
                 "port": {
                     "type": "integer",
-                    "description": "ClusterIP and container port for the runner API and health probes.",
+                    "description": "ClusterIP and container port shared by MCP, the runner API and health probes.",
                     "maximum": 65535,
                     "minimum": 1024
                 }

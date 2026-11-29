@@ -27,8 +27,8 @@ kubectl -n beekeeper get endpointslices -l kubernetes.io/service-name=beekeeper
 
 Both pods run the server. Only the elected, initialized leader answers
 `/readyz` successfully and receives Service traffic. A healthy Deployment
-therefore shows **1/2 ready**. Check the Service's `/readyz` after install or
-upgrade. Avoid waiting for all Deployment replicas (`kubectl rollout status`
+therefore shows **1/2 ready**. Check the Service's EndpointSlices for one ready endpoint after
+install or upgrade. Avoid waiting for all Deployment replicas (`kubectl rollout status`
 or Helm's workload wait). For Flux HelmReleases, set `spec.install.disableWait`
 and `spec.upgrade.disableWait` to `true` when using this chart.
 
@@ -44,6 +44,44 @@ For example, from the target version's checkout:
 ```sh
 kubectl apply -f config/crd/
 ```
+
+## Network policies
+
+The chart enables network policies for both coordinator replicas. Install Cilium
+with HTTP and DNS policy enforcement before installing the chart. Use
+`networkPolicy.enabled=false` when the installation supplies equivalent policies.
+
+| Source | Destination | Allowed traffic |
+|---|---|---|
+| muster | Coordinator API | `/mcp` |
+| Installation gateway | Coordinator API | Runner registration, deregistration, stream, answers and reports under `/runner/v1/` |
+| Local kubelet | Coordinator API | `GET /healthz` and `GET /readyz` |
+| Prometheus | Coordinator metrics | TCP on `service.metricsPort` |
+| Coordinator | Cluster DNS | TCP and UDP lookups for the issuer hostname |
+| Coordinator | Dex | HTTPS to the host and port in `config.oidc.issuerURL` (443 by default) |
+| Coordinator | Kubernetes API | TCP to the API server for the operations in [Permissions](#permissions) |
+
+Set the namespace and pod labels of each peer under `networkPolicy`. Labels
+must match the pods behind the Service. Helm merges label maps, so set a
+default label key to `null` when replacing it with another key. Set egress
+ports to backend ports after Service translation, including `kubeAPIPort`.
+The [example values](../helm/beekeeper/tests/values/two-organizations.yaml)
+show this configuration.
+
+The gateway selector identifies the proxy namespace and the owning Gateway's
+name and namespace. Route external runner requests through this gateway. Terminate TLS
+there and forward HTTP to the ClusterIP Service. Cilium checks the HTTP path
+and the caller on the shared API port. Beekeeper authenticates the request.
+An additional policy allowing TCP on that port would also admit other paths
+from its selected callers. Cilium's cluster-wide localhost setting determines
+whether local node traffic is exempt. With `allow-localhost=policy`, the chart
+permits the kubelet's two GET probes.
+
+By default Dex egress matches the issuer's DNS name and TLS server name. If the issuer resolves to a
+Cilium-managed Service, set `networkPolicy.dexBackend.enabled=true` and
+configure that backend's namespace, pod labels and target port. This replaces
+the DNS-based connection rule and keeps the issuer DNS lookup. Configure
+discovery and JWKS on the same issuer host.
 
 ## Listeners
 

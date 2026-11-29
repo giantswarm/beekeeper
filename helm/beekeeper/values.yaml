@@ -6,9 +6,46 @@ image:
   pullPolicy: IfNotPresent  # @schema enum: [Always, IfNotPresent, Never]
 
 service:  # @schema required: true
-  # -- ClusterIP and container port for the runner API and health probes.
+  # -- ClusterIP and container port shared by MCP, the runner API and health probes.
   port: 8080  # @schema required: true; minimum: 1024; maximum: 65535
   metricsPort: 9090  # @schema required: true; minimum: 1024; maximum: 65535
+
+networkPolicy:  # @schema required: true
+  # -- Install both coordinator policies. Requires Cilium with HTTP and DNS policy support.
+  enabled: true  # @schema required: true
+  # -- Caller of the MCP endpoint.
+  muster:  # @schema required: true
+    namespace: agent-platform  # @schema required: true; minLength: 1
+    podLabels:  # @schema required: true; skipProperties: true; minProperties: 1; additionalProperties: {type: string}
+      app.kubernetes.io/name: muster
+  # -- Gateway data-plane pods that forward authenticated runner requests.
+  gateway:  # @schema required: true
+    namespace: envoy-gateway-system  # @schema required: true; minLength: 1
+    podLabels:  # @schema required: true; skipProperties: true; minProperties: 1; additionalProperties: {type: string}
+      app.kubernetes.io/name: envoy
+      gateway.envoyproxy.io/owning-gateway-name: giantswarm-default
+      gateway.envoyproxy.io/owning-gateway-namespace: envoy-gateway-system
+  # -- Scraper of the coordinator's metrics listener.
+  prometheus:  # @schema required: true
+    namespace: monitoring  # @schema required: true; minLength: 1
+    podLabels:  # @schema required: true; skipProperties: true; minProperties: 1; additionalProperties: {type: string}
+      app.kubernetes.io/name: prometheus
+  # -- Resolver used by the coordinator. Only the issuer's hostname may be queried.
+  dns:  # @schema required: true
+    namespace: kube-system  # @schema required: true; minLength: 1
+    podLabels:  # @schema required: true; skipProperties: true; minProperties: 1; additionalProperties: {type: string}
+      k8s-app: kube-dns
+    port: 53  # @schema required: true; minimum: 1; maximum: 65535
+  # -- TCP target port of Cilium's kube-apiserver entity after Service translation.
+  kubeAPIPort: 6443  # @schema required: true; minimum: 1; maximum: 65535
+  # -- Select the issuer's backend pods when its DNS name resolves to a Cilium-managed Service.
+  # By default the policy selects the exact hostname and HTTPS port from config.oidc.issuerURL.
+  dexBackend:  # @schema required: true
+    enabled: false  # @schema required: true
+    namespace: dex  # @schema required: true; minLength: 1
+    podLabels:  # @schema required: true; skipProperties: true; minProperties: 1; additionalProperties: {type: string}
+      app.kubernetes.io/name: dex
+    port: 5556  # @schema required: true; minimum: 1; maximum: 65535
 
 # -- Public PEM certificates to trust for OIDC discovery and JWKS in addition to the system roots.
 oidcCABundle: ""

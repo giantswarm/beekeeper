@@ -25,8 +25,15 @@ For the installation prerequisites, example values and upgrade procedure, see
 | image.repository | string | `"giantswarm/beekeeper"` |  |
 | image.tag | string | `""` | Defaults to the chart's appVersion. Set to the image tag when testing a branch. |
 | image.pullPolicy | string | `"IfNotPresent"` |  |
-| service.port | int | `8080` | ClusterIP and container port for the runner API and health probes. |
+| service.port | int | `8080` | ClusterIP and container port shared by MCP, the runner API and health probes. |
 | service.metricsPort | int | `9090` |  |
+| networkPolicy.enabled | bool | `true` | Install both coordinator policies. Requires Cilium with HTTP and DNS policy support. |
+| networkPolicy.muster | object | `{"namespace":"agent-platform","podLabels":{"app.kubernetes.io/name":"muster"}}` | Caller of the MCP endpoint. |
+| networkPolicy.gateway | object | `{"namespace":"envoy-gateway-system","podLabels":{"app.kubernetes.io/name":"envoy","gateway.envoyproxy.io/owning-gateway-name":"giantswarm-default","gateway.envoyproxy.io/owning-gateway-namespace":"envoy-gateway-system"}}` | Gateway data-plane pods that forward authenticated runner requests. |
+| networkPolicy.prometheus | object | `{"namespace":"monitoring","podLabels":{"app.kubernetes.io/name":"prometheus"}}` | Scraper of the coordinator's metrics listener. |
+| networkPolicy.dns | object | `{"namespace":"kube-system","podLabels":{"k8s-app":"kube-dns"},"port":53}` | Resolver used by the coordinator. Only the issuer's hostname may be queried. |
+| networkPolicy.kubeAPIPort | int | `6443` | TCP target port of Cilium's kube-apiserver entity after Service translation. |
+| networkPolicy.dexBackend | object | `{"enabled":false,"namespace":"dex","podLabels":{"app.kubernetes.io/name":"dex"},"port":5556}` | Select the issuer's backend pods when its DNS name resolves to a Cilium-managed Service. By default the policy selects the exact hostname and HTTPS port from config.oidc.issuerURL. |
 | oidcCABundle | string | `""` | Public PEM certificates to trust for OIDC discovery and JWKS in addition to the system roots. |
 | config.installation | string | `"example"` | Installation name used when registering runners. |
 | config.oidc.issuerURL | string | `"https://dex.example.invalid"` | HTTPS URL of the installation's Dex issuer. |

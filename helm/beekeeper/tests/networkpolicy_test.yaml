@@ -1,0 +1,41 @@
+suite: coordinator NetworkPolicy
+release:
+  name: coordinator
+  namespace: services
+templates:
+- templates/networkpolicy.yaml
+tests:
+- it: isolates only this release in both directions by default
+  asserts:
+  - isKind: {of: NetworkPolicy}
+  - equal: {path: metadata.namespace, value: services}
+  - equal:
+      path: spec.podSelector.matchLabels
+      value: {app.kubernetes.io/name: beekeeper, app.kubernetes.io/instance: coordinator}
+  - equal: {path: spec.policyTypes, value: [Ingress, Egress]}
+- it: allows only Prometheus to the metrics port and leaves API ingress to Cilium
+  asserts:
+  - equal:
+      path: spec.ingress
+      value:
+      - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: monitoring}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: prometheus}}
+        ports: [{port: 9090, protocol: TCP}]
+- it: allows no egress itself and leaves it to Cilium
+  asserts:
+  - equal: {path: spec.egress, value: []}
+- it: selects the installation's scraper on its configured port
+  values: [values/two-organizations.yaml]
+  asserts:
+  - equal:
+      path: spec.ingress
+      value:
+      - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: alloy}}
+        ports: [{port: 9191, protocol: TCP}]
+- it: omits the policy when disabled
+  set: {networkPolicy.enabled: false}
+  asserts:
+  - hasDocuments: {count: 0}
