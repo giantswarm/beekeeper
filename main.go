@@ -2,7 +2,7 @@
 // tasks, and it places each on a runner that may and can run it.
 //
 //	beekeeper serve --config <file>    the coordinator and the runner API
-//	beekeeper runner --config <file>   a runner (not yet)
+//	beekeeper runner --config <file>   run sessions on this host
 package main
 
 import (
@@ -23,7 +23,7 @@ import (
 
 const usage = `Usage:
   beekeeper serve --config <file>    run the coordinator and the runner API
-  beekeeper runner --config <file>   run a runner (not built yet)
+  beekeeper runner --config <file>   run sessions on this host
 `
 
 func main() {
@@ -39,8 +39,7 @@ func run(args []string, stderr io.Writer) int {
 	case "serve":
 		return serve(args[1:], stderr)
 	case "runner":
-		_, _ = fmt.Fprintln(stderr, "beekeeper runner is not built yet: it comes with the runner process.")
-		return 2
+		return runRunner(args[1:], stderr)
 	case "help", "-h", "-help", "--help":
 		_, _ = fmt.Fprint(stderr, usage)
 		return 0

@@ -42,7 +42,8 @@ below. Where they differ from this block, they take precedence.
 
 - beekeeper is being rebuilt as a new major version. `beekeeper serve` is the server
   (`internal/server`, `internal/coordinator`, `internal/runnerapi`, `internal/mcpserver`).
-  `beekeeper runner` comes next, and `helm/beekeeper` installs no resources yet.
+  `beekeeper runner` runs host sessions (`internal/runner`, `internal/executor`), and
+  `helm/beekeeper` installs no resources yet.
 - Build and test with `make build` and `make test`, the targets CI's `go-build` job runs.
 - After changing a type in `api/`, run `make generate` and commit `zz_generated.deepcopy.go` and
   `config/crd` with it.

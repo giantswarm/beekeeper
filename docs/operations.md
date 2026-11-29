@@ -4,7 +4,7 @@
 ([configuration](configuration.md)). It may run as several replicas: a Lease
 elects one leader, the **coordinator**, which holds the live state of every
 runner, task and session. Only the leader is ready, so the Service routes
-runner API and MCP requests there. `beekeeper runner` is not built yet.
+runner API and MCP requests there. To connect a host, see [Run a Beekeeper runner](runner.md).
 
 ## Listeners
 

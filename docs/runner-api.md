@@ -106,6 +106,10 @@ Then, as they happen:
 
 - Each report is the session's heartbeat. A runner sends one per started
   session at least every `heartbeatInterval`, a third of the lease.
+- After a runner restart, the same runner can resume reporting a `Started`
+  or `Running` task before its heartbeat lease expires. The platform executor
+  recovers turns from its state directory. Local sessions end on process exit.
+  The stream only replays unanswered offers and unconfirmed cancels.
 - The first `Running` report makes the task `Running`. `Succeeded`, `Failed`
   and `Canceled` end it with the report's result and reason.
 - A `Failed` within `leases.placementFailure` of the session's start is a
