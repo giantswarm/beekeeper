@@ -96,7 +96,7 @@ type edge struct {
 	changed       chan struct{}
 	subscribed    chan struct{}
 	disconnected  chan struct{}
-	ackOnly       bool
+	ackOnly, gone atomic.Bool
 	dropOnce      atomic.Bool
 	deny          bool
 	gets, cancels atomic.Int32
@@ -172,7 +172,13 @@ func (f *edge) CancelTask(ctx context.Context, req *pb.CancelTaskRequest) (*pb.T
 		return nil, err
 	}
 	f.cancels.Add(1)
-	if f.ackOnly {
+	if f.gone.Load() {
+		return nil, status.Error(codes.NotFound, "task not found")
+	}
+	if f.snapshot().GetStatus().GetState() != working {
+		return nil, status.Error(codes.FailedPrecondition, "already settled")
+	}
+	if f.ackOnly.Load() {
 		return f.snapshot(), nil
 	}
 	f.finish(cancelled, "operator requested cancellation")
@@ -572,7 +578,7 @@ func TestPolicyRefusal(t *testing.T) {
 
 func TestCancelWaitsForRemoteOutcome(t *testing.T) {
 	l := newLab(t)
-	l.edge.ackOnly = true
+	l.edge.ackOnly.Store(true)
 	e := makeExecutor(t, l.cfg)
 	ctx := caller(t.Context())
 	reports := make(chan runnerapi.SessionReport, 3)
@@ -591,6 +597,115 @@ func TestCancelWaitsForRemoteOutcome(t *testing.T) {
 	l.edge.finish(complete, "finished before cancellation")
 	if end := receive(t, reports); end.Phase != api.SessionSucceeded {
 		t.Fatalf("reported cancellation without observing it: %+v", end)
+	}
+}
+
+// A placement lost while no runner followed its turn leaves a record that no
+// session retires. Cancel retires it once the turn is settled or gone, so a
+// later start no longer lists the task and cancels it again.
+func TestCancelRetiresLostTurn(t *testing.T) {
+	for _, tc := range []struct {
+		name          string
+		prepare       func(*testing.T, *lab)
+		cancels, gets int32
+	}{
+		{"canceled", func(*testing.T, *lab) {}, 1, 0},
+		{"gone", func(_ *testing.T, l *lab) { l.edge.gone.Store(true) }, 1, 0},
+		{"finished meanwhile", func(_ *testing.T, l *lab) { l.edge.finish(complete, "finished while lost") }, 1, 1},
+		{"settled before a crash", func(t *testing.T, l *lab) {
+			e := makeExecutor(t, l.cfg)
+			r, err := e.load(taskName)
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.Ended = true
+			if err := e.save(r); err != nil {
+				t.Fatal(err)
+			}
+		}, 0, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLab(t)
+			detachFromTurn(t, l)
+			tc.prepare(t, l)
+			ctx := caller(t.Context())
+			if err := makeExecutor(t, l.cfg).Cancel(ctx, taskName); err != nil {
+				t.Fatal(err)
+			}
+			restarted := makeExecutor(t, l.cfg)
+			if pending, err := restarted.Pending(); err != nil || len(pending) != 0 {
+				t.Fatalf("pending after cancel: %v, %v", pending, err)
+			}
+			if err := restarted.Cancel(ctx, taskName); err != nil || l.edge.cancels.Load() != tc.cancels || l.edge.gets.Load() != tc.gets {
+				t.Fatalf("second cancel: %v, CancelTask calls %d, want %d, GetTask calls %d, want %d",
+					err, l.edge.cancels.Load(), tc.cancels, l.edge.gets.Load(), tc.gets)
+			}
+		})
+	}
+}
+
+// An acknowledged cancellation that has not settled keeps the record, so a
+// later start tries again.
+func TestCancelKeepsUnsettledLostTurn(t *testing.T) {
+	l := newLab(t)
+	detachFromTurn(t, l)
+	l.edge.ackOnly.Store(true)
+	ctx := caller(t.Context())
+	if err := makeExecutor(t, l.cfg).Cancel(ctx, taskName); err != nil {
+		t.Fatal(err)
+	}
+	restarted := makeExecutor(t, l.cfg)
+	if pending, err := restarted.Pending(); err != nil || !slices.Equal(pending, []string{taskName}) {
+		t.Fatalf("unsettled cancellation retired the record: %v, %v", pending, err)
+	}
+	l.edge.ackOnly.Store(false)
+	if err := restarted.Cancel(ctx, taskName); err != nil {
+		t.Fatal(err)
+	}
+	if pending, err := makeExecutor(t, l.cfg).Pending(); err != nil || len(pending) != 0 || l.edge.cancels.Load() != 2 {
+		t.Fatalf("settled retry: pending %v, %v, CancelTask calls %d", pending, err, l.edge.cancels.Load())
+	}
+}
+
+// A lost placement whose start reply was lost has no turn to cancel. Later
+// starts skip its record; a newly accepted offer still replays the start
+// with the same request ID.
+func TestCancelBlocksLostStart(t *testing.T) {
+	l := newLab(t)
+	cfg := l.cfg
+	cfg.AgentManager = toolFunc(func(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		if _, err := l.cfg.AgentManager.CallTool(ctx, r); err != nil {
+			return nil, err
+		}
+		return nil, io.ErrUnexpectedEOF
+	})
+	ctx := caller(t.Context())
+	discard := func(runnerapi.SessionReport) {}
+	if err := makeExecutor(t, cfg).Start(ctx, offer, discard); err == nil {
+		t.Fatal("lost reply accepted")
+	}
+	e := makeExecutor(t, l.cfg)
+	if err := e.Cancel(ctx, taskName); err == nil {
+		t.Fatal("canceled a start without a turn")
+	}
+	if pending, err := e.Pending(); err != nil || len(pending) != 0 {
+		t.Fatalf("pending after a lost start's cancel: %v, %v", pending, err)
+	}
+	if err := e.Resume(ctx, taskName, discard); err == nil {
+		t.Fatal("resumed a blocked start")
+	}
+	reports := make(chan runnerapi.SessionReport, 3)
+	if err := e.Start(ctx, offer, func(r runnerapi.SessionReport) { reports <- r }); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, reports)
+	receive(t, l.edge.subscribed)
+	if len(l.requests) != 2 || l.requests[0] != l.requests[1] || l.edge.cancels.Load() != 0 {
+		t.Fatalf("replayed start: requests %v, CancelTask calls %d", l.requests, l.edge.cancels.Load())
+	}
+	l.edge.finish(complete, "recovered")
+	if end := receive(t, reports); end.Phase != api.SessionSucceeded {
+		t.Fatal(end)
 	}
 }
 

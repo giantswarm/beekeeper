@@ -35,6 +35,15 @@ type completingEdge struct {
 	pb.UnimplementedA2AServiceServer
 	subscribed chan struct{}
 	finish     chan struct{}
+	cancels    atomic.Int32
+}
+
+func (e *completingEdge) CancelTask(_ context.Context, req *pb.CancelTaskRequest) (*pb.Task, error) {
+	if req.GetId() != "turn" || req.GetTenant() != "org-example/builder" {
+		return nil, fmt.Errorf("unexpected cancellation of %s/%s", req.GetTenant(), req.GetId())
+	}
+	e.cancels.Add(1)
+	return &pb.Task{Id: req.Id, ContextId: "session", Status: &pb.TaskStatus{State: pb.TaskState_TASK_STATE_CANCELED}}, nil
 }
 
 func (e *completingEdge) SubscribeToTask(req *pb.SubscribeToTaskRequest, stream grpc.ServerStreamingServer[pb.StreamResponse]) error {
@@ -57,11 +66,17 @@ func (e *completingEdge) SubscribeToTask(req *pb.SubscribeToTaskRequest, stream 
 	}}})
 }
 
+// platformConfigEnv names the configuration of the runner that
+// startPlatformRunner starts in a child of this test binary.
+const platformConfigEnv = "BEEKEEPER_TEST_PLATFORM_CONFIG"
+
+// platformOffer matches the profile writePlatformConfig configures.
+var platformOffer = runnerapi.Offer{Task: "task", Harness: "codex", Subscription: "work", Provider: "openai"}
+
 func TestPlatformExecutorFactory(t *testing.T) {
 	// SetFallbackRoots is process-global. A child lets both production
 	// transports verify the fixture CA without affecting other tests.
-	const configEnv = "BEEKEEPER_TEST_PLATFORM_CONFIG"
-	if path := os.Getenv(configEnv); path != "" {
+	if path := os.Getenv(platformConfigEnv); path != "" {
 		ca, err := os.ReadFile(filepath.Join(filepath.Dir(path), "ca.pem")) // #nosec G304 -- fixture generated below.
 		if err != nil {
 			t.Fatal(err)
@@ -90,7 +105,7 @@ func TestPlatformExecutorFactory(t *testing.T) {
 		{"write", executor.GitWrite, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			platformFactoryOffer(t, configEnv, tc.access, tc.workspace)
+			platformFactoryOffer(t, tc.access, tc.workspace)
 		})
 	}
 }
@@ -150,17 +165,10 @@ func TestPlatformExecutorFactoryRequiresWorkspaceManagerForWrite(t *testing.T) {
 // reads the same state directory and reports the original turn's outcome.
 // No runner contacts workspace-manager at startup or on recovery. Under none
 // nothing ever does; under write the first turn requests the only grant.
-func platformFactoryOffer(t *testing.T, configEnv string, access executor.GitAccess, workspace string) {
+func platformFactoryOffer(t *testing.T, access executor.GitAccess, workspace string) {
 	t.Helper()
 	dir := t.TempDir()
-	write := func(name string, contents []byte) string {
-		t.Helper()
-		path := filepath.Join(dir, name)
-		if err := os.WriteFile(path, contents, 0600); err != nil {
-			t.Fatal(err)
-		}
-		return path
-	}
+	write := fixtureWriter(t, dir)
 	granted := access == executor.GitWrite
 	var answered string
 	if granted {
@@ -168,44 +176,18 @@ func platformFactoryOffer(t *testing.T, configEnv string, access executor.GitAcc
 	}
 	var authorizations, workspaceRequests atomic.Int32
 	starts := make(chan map[string]any, 4)
-	mux := http.NewServeMux()
-	for tool, handler := range map[string]server.ToolHandlerFunc{
+	turn := &completingEdge{subscribed: make(chan struct{}), finish: make(chan struct{})}
+	srv := platformServices(t, write, map[string]server.ToolHandlerFunc{
 		"authorize_workspace": func(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 			authorizations.Add(1)
 			return mcp.NewToolResultText(`{"outcome":"granted","workspace":"source","grant":"test"}`), nil
 		},
-		"start_session": func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
-			starts <- req.GetArguments()
-			return mcp.NewToolResultText(`{"organization":"example",` + answered + `"session":{"id":"session","agent":{"namespace":"org-example","name":"builder"}},"turn":{"task":{"id":"turn","contextId":"session","status":{"state":"TASK_STATE_WORKING"}}}}`), nil
-		},
-	} {
-		manager := server.NewMCPServer(tool, "1")
-		manager.AddTool(mcp.NewTool(tool), handler)
-		mux.Handle("/"+tool, server.NewStreamableHTTPServer(manager))
-	}
-	edge := grpc.NewServer()
-	turn := &completingEdge{subscribed: make(chan struct{}), finish: make(chan struct{})}
-	pb.RegisterA2AServiceServer(edge, turn)
-	t.Cleanup(edge.Stop)
-	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		service := r.URL.Path[1:]
+		"start_session": startSessionTool(starts, answered),
+	}, turn, func(service string) {
 		if service == "authorize_workspace" {
 			workspaceRequests.Add(1)
 		}
-		var handler http.Handler = mux
-		if r.ProtoMajor == 2 && r.Header.Get("Content-Type") == "application/grpc" {
-			service, handler = "a2a", edge
-		}
-		if r.Header.Get("Authorization") != "Bearer fixture-"+service {
-			http.Error(w, "wrong service credential", http.StatusForbidden)
-			return
-		}
-		handler.ServeHTTP(w, r)
-	}))
-	srv.EnableHTTP2 = true
-	srv.StartTLS()
-	t.Cleanup(srv.Close)
-	write("ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+	})
 	wantLogs := 0
 	if !granted && workspace != "" {
 		wantLogs = 1
@@ -243,8 +225,7 @@ func platformFactoryOffer(t *testing.T, configEnv string, access executor.GitAcc
 				if got := workspaceRequests.Load(); got != 0 {
 					t.Errorf("factory sent %d requests to workspace-manager before the first offer", got)
 				}
-				offer := runnerapi.Offer{Task: "task", Harness: "codex", Subscription: "work", Provider: "openai"}
-				_ = json.NewEncoder(w).Encode(runnerapi.Message{Type: runnerapi.MessageOffer, Offer: &offer})
+				_ = json.NewEncoder(w).Encode(runnerapi.Message{Type: runnerapi.MessageOffer, Offer: &platformOffer})
 			}
 			w.(http.Flusher).Flush()
 			<-r.Context().Done()
@@ -265,27 +246,10 @@ func platformFactoryOffer(t *testing.T, configEnv string, access executor.GitAcc
 		}
 	}))
 	t.Cleanup(coord.Close)
-	write("runner.key", []byte("fixture-runner"))
-	write("host.token", []byte("fixture-host"))
-	write("readings.yaml", []byte("pressure: {}"))
-	path := write("runner.yaml", fmt.Appendf(nil, `serverURL: %q
-keyFile: runner.key
-hostTokenFile: host.token
-readingsFile: readings.yaml
-git: {access: %s}
-executorConfig:
-  organization: example
-  stateDir: %q
-  profiles:
-    - {harness: codex, subscription: work, provider: openai, agent: builder%s}
-  agentManager: {url: %q, tokenFile: %q}
-%s  a2a: {url: %q, tokenFile: %q}
-`,
-		coord.URL, access, filepath.Join(dir, "state"), profileWorkspace, srv.URL+"/start_session", write("agent.token", []byte("fixture-start_session")),
-		workspace, srv.URL, write("a2a.token", []byte("fixture-a2a"))))
+	path := writePlatformConfig(write, dir, coord.URL, srv.URL, access, profileWorkspace, workspace)
 	for attempt := range 2 {
 		requests := workspaceRequests.Load()
-		stop := startPlatformRunner(t, configEnv, path)
+		stop := startPlatformRunner(t, path)
 		select {
 		case <-turn.subscribed:
 		case <-time.After(10 * time.Second):
@@ -295,7 +259,7 @@ executorConfig:
 			close(turn.finish)
 			select {
 			case r := <-outcomes:
-				if r.Task != "task" || r.Phase != api.SessionSucceeded || r.Result == nil || r.Result.Summary != "finished" {
+				if r.Task != platformOffer.Task || r.Phase != api.SessionSucceeded || r.Result == nil || r.Result.Summary != "finished" {
 					t.Fatalf("terminal report = %+v", r)
 				}
 			case <-time.After(10 * time.Second):
@@ -323,9 +287,173 @@ executorConfig:
 	}
 }
 
+// A task lost while its runner was down keeps the executor's record. The next
+// runner is refused the placement, cancels the orphan turn and retires the
+// record, so a second restart neither reports the task nor cancels it again.
+func TestPlatformRunnerRetiresLostTask(t *testing.T) {
+	dir := t.TempDir()
+	write := fixtureWriter(t, dir)
+	starts := make(chan map[string]any, 4)
+	turn := &completingEdge{subscribed: make(chan struct{}), finish: make(chan struct{})}
+	srv := platformServices(t, write, map[string]server.ToolHandlerFunc{"start_session": startSessionTool(starts, "")}, turn, nil)
+	// The first runner gets the task. The third gets a probe it answers only
+	// after it has resumed its recorded tasks.
+	offers := map[int32]runnerapi.Offer{1: platformOffer, 3: {Task: "probe"}}
+	var streams, conflicts, probes atomic.Int32
+	coord := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case runnerapi.PathPrefix + runnerapi.PathStream:
+			w.Header().Set("Content-Type", runnerapi.StreamContentType)
+			_, _ = fmt.Fprintln(w, `{"type":"hello","runner":"test","heartbeatInterval":"1s","lease":"3s"}`)
+			if offer, ok := offers[streams.Add(1)]; ok {
+				_ = json.NewEncoder(w).Encode(runnerapi.Message{Type: runnerapi.MessageOffer, Offer: &offer})
+			}
+			w.(http.Flusher).Flush()
+			<-r.Context().Done()
+		case runnerapi.PathPrefix + runnerapi.PathAnswer:
+			var answer runnerapi.Answer
+			if err := json.NewDecoder(r.Body).Decode(&answer); err != nil {
+				t.Error(err)
+			}
+			if answer.Task == "probe" {
+				probes.Add(1)
+				w.WriteHeader(http.StatusConflict)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(runnerapi.AnswerResponse{Session: "task-1"})
+		case runnerapi.PathPrefix + runnerapi.PathSession:
+			if streams.Load() > 1 {
+				// The placement's lease expired while no runner was connected.
+				conflicts.Add(1)
+				w.WriteHeader(http.StatusConflict)
+			}
+		case runnerapi.PathPrefix + runnerapi.PathStatus:
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	t.Cleanup(coord.Close)
+	path := writePlatformConfig(write, dir, coord.URL, srv.URL, executor.GitNone, "", "")
+
+	stop := startPlatformRunner(t, path)
+	select {
+	case <-turn.subscribed:
+	case <-time.After(10 * time.Second):
+		t.Fatal("runner did not subscribe to the turn")
+	}
+	stop()
+	for _, restart := range []struct {
+		name string
+		done func() bool
+	}{
+		{"orphan record retired", func() bool {
+			// SIGTERM during the cancellation would keep the record.
+			records, err := filepath.Glob(filepath.Join(dir, "state", "*.json"))
+			return err == nil && len(records) == 0 && turn.cancels.Load() > 0
+		}},
+		{"probe answered", func() bool { return probes.Load() > 0 }},
+	} {
+		stop := startPlatformRunner(t, path)
+		for deadline := time.Now().Add(10 * time.Second); !restart.done(); time.Sleep(10 * time.Millisecond) {
+			if time.Now().After(deadline) {
+				t.Fatalf("restarted runner: timed out waiting for %s", restart.name)
+			}
+		}
+		stop()
+	}
+	records, err := filepath.Glob(filepath.Join(dir, "state", "*.json"))
+	if err != nil || len(records) != 0 {
+		t.Fatalf("records left: %v, %v", records, err)
+	}
+	if turn.cancels.Load() != 1 || conflicts.Load() != 1 || len(starts) != 1 {
+		t.Fatalf("cancels %d, refused reports %d, starts %d", turn.cancels.Load(), conflicts.Load(), len(starts))
+	}
+}
+
+// fixtureWriter writes files into dir and returns their paths.
+func fixtureWriter(t *testing.T, dir string) func(name string, contents []byte) string {
+	return func(name string, contents []byte) string {
+		t.Helper()
+		path := filepath.Join(dir, name)
+		if err := os.WriteFile(path, contents, 0600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+}
+
+// startSessionTool answers start_session with a working turn and records each
+// call's arguments. answered is the reply's workspace field, if any.
+func startSessionTool(starts chan<- map[string]any, answered string) server.ToolHandlerFunc {
+	return func(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+		starts <- req.GetArguments()
+		return mcp.NewToolResultText(`{"organization":"example",` + answered + `"session":{"id":"session","agent":{"namespace":"org-example","name":"builder"}},"turn":{"task":{"id":"turn","contextId":"session","status":{"state":"TASK_STATE_WORKING"}}}}`), nil
+	}
+}
+
+// platformServices serves the MCP tools and the A2A edge on one TLS server,
+// each behind its fixture credential, and writes the server's CA. seen, if
+// set, observes each request's path.
+func platformServices(t *testing.T, write func(string, []byte) string, tools map[string]server.ToolHandlerFunc, a2a pb.A2AServiceServer, seen func(path string)) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	for tool, handler := range tools {
+		manager := server.NewMCPServer(tool, "1")
+		manager.AddTool(mcp.NewTool(tool), handler)
+		mux.Handle("/"+tool, server.NewStreamableHTTPServer(manager))
+	}
+	edge := grpc.NewServer()
+	pb.RegisterA2AServiceServer(edge, a2a)
+	t.Cleanup(edge.Stop)
+	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		service := r.URL.Path[1:]
+		if seen != nil {
+			seen(service)
+		}
+		var handler http.Handler = mux
+		if r.ProtoMajor == 2 && r.Header.Get("Content-Type") == "application/grpc" {
+			service, handler = "a2a", edge
+		}
+		if r.Header.Get("Authorization") != "Bearer fixture-"+service {
+			http.Error(w, "wrong service credential", http.StatusForbidden)
+			return
+		}
+		handler.ServeHTTP(w, r)
+	}))
+	srv.EnableHTTP2 = true
+	srv.StartTLS()
+	t.Cleanup(srv.Close)
+	write("ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+	return srv
+}
+
+// writePlatformConfig writes the platform runner's configuration and the
+// files it names. workspace is the executor's workspaceManager line, if any.
+func writePlatformConfig(write func(string, []byte) string, dir, coordURL, servicesURL string, access executor.GitAccess, profileWorkspace, workspace string) string {
+	write("runner.key", []byte("fixture-runner"))
+	write("host.token", []byte("fixture-host"))
+	write("readings.yaml", []byte("pressure: {}"))
+	return write("runner.yaml", fmt.Appendf(nil, `serverURL: %q
+keyFile: runner.key
+hostTokenFile: host.token
+readingsFile: readings.yaml
+git: {access: %s}
+executorConfig:
+  organization: example
+  stateDir: %q
+  profiles:
+    - {harness: codex, subscription: work, provider: openai, agent: builder%s}
+  agentManager: {url: %q, tokenFile: %q}
+%s  a2a: {url: %q, tokenFile: %q}
+`,
+		coordURL, access, filepath.Join(dir, "state"), profileWorkspace, servicesURL+"/start_session", write("agent.token", []byte("fixture-start_session")),
+		workspace, servicesURL, write("a2a.token", []byte("fixture-a2a"))))
+}
+
 // startPlatformRunner runs the runner command in a child process. Its stop
 // function sends SIGTERM, expects a clean exit and returns the output.
-func startPlatformRunner(t *testing.T, configEnv, path string) func() string {
+func startPlatformRunner(t *testing.T, path string) func() string {
 	t.Helper()
 	binary, err := os.Executable()
 	if err != nil {
@@ -333,7 +461,7 @@ func startPlatformRunner(t *testing.T, configEnv, path string) func() string {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	cmd := exec.CommandContext(ctx, binary, "-test.run=^TestPlatformExecutorFactory$", "-test.timeout=30s") // #nosec G204 -- this test binary.
-	cmd.Env = append(os.Environ(), configEnv+"="+path, "GODEBUG="+os.Getenv("GODEBUG")+",x509usefallbackroots=1")
+	cmd.Env = append(os.Environ(), platformConfigEnv+"="+path, "GODEBUG="+os.Getenv("GODEBUG")+",x509usefallbackroots=1")
 	var output bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &output, &output
 	if err := cmd.Start(); err != nil {
