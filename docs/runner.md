@@ -51,8 +51,9 @@ executorConfig:
 Each service uses TLS with the system trust store. Supply a host token for
 each service's audience. The runner reads its file on each request or RPC, so
 the host can rotate tokens while the runner is active. The state directory and
-service token paths must be absolute. Offers with context references use the
-same top-level `contextFiles` map as the local executor.
+service token paths must be absolute. For both the local and platform executors, a `bk1.`
+bundle arrives with the offer. The top-level `contextFiles` map resolves host
+references.
 
 ## Git access
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"slices"
+	"strings"
 	"time"
 
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -151,12 +152,16 @@ func (c *Coordinator) offer(ctx context.Context, t *task, r *runner, o placement
 	}
 	t.offerSince = now
 	t.gate = ""
-	r.conn.send(offerMessage(t.obj))
+	if !c.sendOffer(ctx, t, r.conn) {
+		return
+	}
 	c.m.Offers.WithLabelValues(c.organization(o.Namespace), metrics.OfferOffered).Inc()
 	c.m.TimeToPlace.Observe(now.Sub(queuedAt(t.obj)).Seconds())
 }
 
-func offerMessage(t *v1alpha1.AgentTask) runnerapi.Message {
+// sendOffer also runs on reconnect, after checking the runner's host access.
+func (c *Coordinator) sendOffer(ctx context.Context, task *task, conn *Conn) bool {
+	t := task.obj
 	o := &runnerapi.Offer{
 		Task:         t.Name,
 		Kind:         t.Spec.Kind,
@@ -176,7 +181,19 @@ func offerMessage(t *v1alpha1.AgentTask) runnerapi.Message {
 		d := dl.UTC()
 		o.Deadline = &d
 	}
-	return runnerapi.Message{Type: runnerapi.MessageOffer, Offer: o}
+	if strings.HasPrefix(o.Context, contextPrefix) {
+		in, err := decodeContextRef(o.Context)
+		if err == nil {
+			o.Bundle, err = c.assembleBundle(t.Namespace, t.Name, in)
+		}
+		if err != nil {
+			// A restored task may predate validation of the reserved prefix.
+			_ = c.end(ctx, task, c.clock.Now(), v1alpha1.TaskFailed, err.Error(), nil)
+			return false
+		}
+	}
+	conn.send(runnerapi.Message{Type: runnerapi.MessageOffer, Offer: o})
+	return true
 }
 
 func queuedAt(t *v1alpha1.AgentTask) time.Time {

@@ -104,6 +104,7 @@ func addTools(s *server.MCPServer, log *slog.Logger) {
 			}
 		})
 	}
+	add(contextBundleTool, true, call.contextBundle)
 	add(offerTool, true, call.offer)
 	add(cancelTool, true, call.cancel)
 	add(capacityTool, true, call.capacity)

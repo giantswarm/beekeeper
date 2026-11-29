@@ -21,6 +21,7 @@ import (
 
 // The operations whose refusals are counted, by the tool or endpoint name.
 const (
+	OpContextBundle    = "context_bundle"
 	OpOfferTask        = "offer_task"
 	OpCancelTask       = "cancel_task"
 	OpCapacity         = "capacity"
@@ -350,7 +351,7 @@ func (c *Coordinator) Connect(ctx context.Context, ref RunnerRef) (*Conn, error)
 		switch p := t.obj.Status.Phase; {
 		case p == v1alpha1.TaskOffered:
 			if c.checkHost(ctx, r, c.clock.Now()) {
-				conn.send(offerMessage(t.obj))
+				c.sendOffer(ctx, t, conn)
 			} else if c.requeue(ctx, t, nil) == nil {
 				c.m.Offers.WithLabelValues(ref.Organization, metrics.OfferWithdrawn).Inc()
 			}

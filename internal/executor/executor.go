@@ -3,6 +3,9 @@ package executor
 
 import (
 	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
 
 	"github.com/giantswarm/beekeeper/pkg/runnerapi"
 )
@@ -26,4 +29,25 @@ type Resumer interface {
 	// Resume reattaches to the recorded task after the coordinator confirms
 	// ownership. Its context and report callback have the same lifetime as Start's.
 	Resume(ctx context.Context, task string, report func(runnerapi.SessionReport)) error
+}
+
+// TaskPayload encodes the offer and its bundle for the session's first message.
+// An attached bundle is authoritative. Only host references need a resolver.
+func TaskPayload(ctx context.Context, offer runnerapi.Offer, resolve func(context.Context, string) (json.RawMessage, error)) ([]byte, error) {
+	bundle := offer.Bundle
+	if len(bundle) == 0 && offer.Context != "" {
+		if resolve == nil {
+			return nil, errors.New("context bundle resolver required")
+		}
+		var err error
+		bundle, err = resolve(ctx, offer.Context)
+		if err != nil {
+			return nil, fmt.Errorf("resolve context bundle: %w", err)
+		}
+	}
+	offer.Bundle = nil // The session receives the bundle once, beside the offer.
+	return json.Marshal(struct {
+		Offer  runnerapi.Offer `json:"offer"`
+		Bundle json.RawMessage `json:"bundle,omitempty"`
+	}{offer, bundle})
 }

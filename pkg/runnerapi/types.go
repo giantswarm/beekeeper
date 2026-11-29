@@ -126,9 +126,10 @@ type Offer struct {
 	Harness      string             `json:"harness"`
 	Subscription string             `json:"subscription"`
 	Provider     string             `json:"provider"`
-	// Context is a reference to the task's context bundle, which the runner
-	// fetches once it accepted.
+	// Context is the task's bundle reference. Host references use the runner's resolver.
 	Context string `json:"context,omitempty"`
+	// Bundle is the JSON assembled by the coordinator for a bk1. context.
+	Bundle json.RawMessage `json:"bundle,omitempty"`
 	// Inputs are further arguments for the session, as the run passed them.
 	Inputs json.RawMessage `json:"inputs,omitempty"`
 	// Deadline is the latest time the session may start.

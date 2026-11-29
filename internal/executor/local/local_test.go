@@ -481,3 +481,30 @@ func TestTranscriptRedaction(t *testing.T) {
 		}
 	}
 }
+
+func TestPromptContextBundle(t *testing.T) {
+	for _, tc := range []struct {
+		name, attached, want string
+		called               bool
+	}{
+		{"attached", `{"preview":true}`, `{"preview":true}`, false},
+		{"host", "", `{"fromHost":true}`, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			called := false
+			e := &Executor{resolve: func(_ context.Context, ref string) (json.RawMessage, error) {
+				called = true
+				return json.RawMessage(`{"fromHost":true}`), nil
+			}}
+			prompt, err := e.prompt(t.Context(), runnerapi.Offer{Context: "context-ref", Bundle: json.RawMessage(tc.attached)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			_, payload, _ := strings.Cut(string(prompt), "\n")
+			var msg struct{ Bundle json.RawMessage }
+			if err := json.Unmarshal([]byte(payload), &msg); err != nil || called != tc.called || string(msg.Bundle) != tc.want {
+				t.Fatalf("prompt = %s, resolver called = %t", prompt, called)
+			}
+		})
+	}
+}
