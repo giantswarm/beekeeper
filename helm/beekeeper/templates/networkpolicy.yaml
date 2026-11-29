@@ -19,12 +19,7 @@ spec:
     ports:
     - port: {{ .Values.service.metricsPort }}
       protocol: TCP
-  egress:
-  {{- range list $policy.agentManager $policy.kagent }}
-  - to:
-    - {{- include "beekeeper.networkPeer" . | nindent 6 }}
-    ports:
-    - port: {{ .port }}
-      protocol: TCP
-  {{- end }}
+  # The coordinator's egress (DNS, the issuer and the API server) is allowed
+  # by the companion CiliumNetworkPolicy.
+  egress: []
 {{- end }}

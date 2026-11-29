@@ -285,47 +285,12 @@
                 "muster",
                 "gateway",
                 "prometheus",
-                "agentManager",
-                "kagent",
                 "dns",
                 "kubeAPIPort",
                 "dexBackend"
             ],
             "additionalProperties": false,
             "properties": {
-                "agentManager": {
-                    "type": "object",
-                    "description": "Service to resolve, backend pods and TCP target port for agent-manager.",
-                    "required": [
-                        "namespace",
-                        "serviceName",
-                        "podLabels",
-                        "port"
-                    ],
-                    "additionalProperties": false,
-                    "properties": {
-                        "namespace": {
-                            "type": "string",
-                            "minLength": 1
-                        },
-                        "podLabels": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            },
-                            "minProperties": 1
-                        },
-                        "port": {
-                            "type": "integer",
-                            "maximum": 65535,
-                            "minimum": 1
-                        },
-                        "serviceName": {
-                            "type": "string",
-                            "minLength": 1
-                        }
-                    }
-                },
                 "dexBackend": {
                     "type": "object",
                     "description": "Select the issuer's backend pods when its DNS name resolves to a Cilium-managed Service. By default the policy selects the exact hostname and HTTPS port from config.oidc.issuerURL.",
@@ -360,19 +325,14 @@
                 },
                 "dns": {
                     "type": "object",
-                    "description": "Resolver used by the coordinator. Only the issuer and the two Service names may be queried.",
+                    "description": "Resolver used by the coordinator. Only the issuer's hostname may be queried.",
                     "required": [
                         "namespace",
                         "podLabels",
-                        "port",
-                        "clusterDomain"
+                        "port"
                     ],
                     "additionalProperties": false,
                     "properties": {
-                        "clusterDomain": {
-                            "type": "string",
-                            "minLength": 1
-                        },
                         "namespace": {
                             "type": "string",
                             "minLength": 1
@@ -414,39 +374,6 @@
                                 "type": "string"
                             },
                             "minProperties": 1
-                        }
-                    }
-                },
-                "kagent": {
-                    "type": "object",
-                    "description": "Service to resolve, backend pods and TCP target port serving kagent A2A.",
-                    "required": [
-                        "namespace",
-                        "serviceName",
-                        "podLabels",
-                        "port"
-                    ],
-                    "additionalProperties": false,
-                    "properties": {
-                        "namespace": {
-                            "type": "string",
-                            "minLength": 1
-                        },
-                        "podLabels": {
-                            "type": "object",
-                            "additionalProperties": {
-                                "type": "string"
-                            },
-                            "minProperties": 1
-                        },
-                        "port": {
-                            "type": "integer",
-                            "maximum": 65535,
-                            "minimum": 1
-                        },
-                        "serviceName": {
-                            "type": "string",
-                            "minLength": 1
                         }
                     }
                 },

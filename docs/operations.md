@@ -57,8 +57,7 @@ with HTTP and DNS policy enforcement before installing the chart. Use
 | Installation gateway | Coordinator API | Runner registration, deregistration, stream, answers and reports under `/runner/v1/` |
 | Local kubelet | Coordinator API | `GET /healthz` and `GET /readyz` |
 | Prometheus | Coordinator metrics | TCP on `service.metricsPort` |
-| Coordinator | agent-manager and kagent A2A | Each configured backend's TCP port |
-| Coordinator | Cluster DNS | TCP and UDP lookups for the two Service names and the issuer hostname |
+| Coordinator | Cluster DNS | TCP and UDP lookups for the issuer hostname |
 | Coordinator | Dex | HTTPS to the host and port in `config.oidc.issuerURL` (443 by default) |
 | Coordinator | Kubernetes API | TCP to the API server for the operations in [Permissions](#permissions) |
 
@@ -66,8 +65,7 @@ Set the namespace and pod labels of each peer under `networkPolicy`. Labels
 must match the pods behind the Service. Helm merges label maps, so set a
 default label key to `null` when replacing it with another key. Set egress
 ports to backend ports after Service translation, including `kubeAPIPort`.
-If kagent serves A2A through agentgateway, select that Service and its data-plane
-pods. The [example values](../helm/beekeeper/tests/values/two-organizations.yaml)
+The [example values](../helm/beekeeper/tests/values/two-organizations.yaml)
 show this configuration.
 
 The gateway selector identifies the proxy namespace and the owning Gateway's

@@ -63,9 +63,6 @@ spec:
       rules:
         dns:
         - matchName: {{ $host | quote }}
-        {{- range list $policy.agentManager $policy.kagent }}
-        - matchName: {{ printf "%s.%s.svc.%s" .serviceName .namespace $policy.dns.clusterDomain | quote }}
-        {{- end }}
   {{- if $policy.dexBackend.enabled }}
   - toEndpoints:
     - {{- include "beekeeper.ciliumPeer" $policy.dexBackend | nindent 6 }}

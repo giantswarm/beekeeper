@@ -53,7 +53,7 @@ tests:
         - ports: [{port: "8080", protocol: TCP}]
           rules:
             http: [{method: GET, path: /(healthz|readyz)}]
-- it: allows only the three required DNS names at cluster DNS over UDP and TCP
+- it: allows only the issuer's name at cluster DNS over UDP and TCP
   asserts:
   - equal:
       path: spec.egress[0]
@@ -66,8 +66,6 @@ tests:
           rules:
             dns:
             - {matchName: dex.example.invalid}
-            - {matchName: agent-manager.agent-platform.svc.cluster.local}
-            - {matchName: kagent-controller.kagent.svc.cluster.local}
 - it: scopes Dex and Kubernetes API egress to their separate identities and ports
   asserts:
   - equal:
@@ -101,7 +99,7 @@ tests:
   - equal: {path: 'spec.ingress[0].toPorts[0].ports[0].port', value: "8181"}
   - equal: {path: 'spec.ingress[1].toPorts[0].ports[0].port', value: "8181"}
   - equal: {path: 'spec.ingress[2].toPorts[0].ports[0].port', value: "8181"}
-- it: resolves the configured issuer and Services and follows the issuer and API ports
+- it: resolves the configured issuer and follows the issuer and API ports
   values: [values/two-organizations.yaml]
   asserts:
   - equal:
@@ -115,8 +113,6 @@ tests:
           rules:
             dns:
             - {matchName: dex.staging.example.org}
-            - {matchName: manager.agents.svc.cluster.example}
-            - {matchName: agentgateway.agents.svc.cluster.example}
   - equal:
       path: spec.egress[1]
       value:

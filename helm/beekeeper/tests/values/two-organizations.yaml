@@ -30,22 +30,8 @@ networkPolicy:
   prometheus:
     namespace: observability
     podLabels: {app.kubernetes.io/name: alloy}
-  agentManager:
-    namespace: agents
-    serviceName: manager
-    podLabels: {app.kubernetes.io/name: manager}
-    port: 8444
-  kagent:
-    namespace: agents
-    serviceName: agentgateway
-    podLabels:
-      app.kubernetes.io/name: null
-      app.kubernetes.io/component: null
-      gateway.networking.k8s.io/gateway-name: agentgateway
-    port: 8080
   dns:
     namespace: resolvers
     podLabels: {k8s-app: coredns}
     port: 1053
-    clusterDomain: cluster.example
   kubeAPIPort: 443
