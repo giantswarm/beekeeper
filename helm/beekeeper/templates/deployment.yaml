@@ -1,0 +1,76 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ include "beekeeper.name" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "beekeeper.labels" . | nindent 4 }}
+spec:
+  replicas: 2
+  # The old leader must release the Lease before a new pod can become ready.
+  strategy:
+    type: Recreate
+  # Kubernetes disables the rollout progress deadline at MaxInt32. A healthy
+  # standby stays unready for as long as the leader holds the Lease.
+  progressDeadlineSeconds: 2147483647
+  selector:
+    matchLabels:
+      {{- include "beekeeper.selectorLabels" . | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "beekeeper.labels" . | nindent 8 }}
+      annotations:
+        app.giantswarm.io/config-checksum: {{ include (print .Template.BasePath "/configmap.yaml") . | sha256sum | quote }}
+    spec:
+      serviceAccountName: {{ include "beekeeper.name" . | quote }}
+      affinity:
+        podAntiAffinity:
+          preferredDuringSchedulingIgnoredDuringExecution:
+          - weight: 100
+            podAffinityTerm:
+              topologyKey: kubernetes.io/hostname
+              labelSelector:
+                matchLabels:
+                  {{- include "beekeeper.selectorLabels" . | nindent 18 }}
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1000
+        runAsGroup: 1000
+        seccompProfile:
+          type: RuntimeDefault
+      containers:
+      - name: beekeeper
+        image: "{{ .Values.image.registry }}/{{ .Values.image.repository }}:{{ .Values.image.tag | default .Chart.AppVersion }}"
+        imagePullPolicy: {{ .Values.image.pullPolicy }}
+        args: ["serve", "--config", "/etc/beekeeper/config.yaml"]
+        ports:
+        - name: api
+          containerPort: {{ .Values.service.port }}
+        - name: metrics
+          containerPort: {{ .Values.service.metricsPort }}
+        readinessProbe:
+          httpGet:
+            path: /readyz
+            port: api
+          periodSeconds: 2
+          failureThreshold: 1
+        livenessProbe:
+          httpGet:
+            path: /healthz
+            port: api
+        securityContext:
+          allowPrivilegeEscalation: false
+          readOnlyRootFilesystem: true
+          capabilities:
+            drop: ["ALL"]
+        resources:
+          {{- toYaml .Values.resources | nindent 10 }}
+        volumeMounts:
+        - name: config
+          mountPath: /etc/beekeeper
+          readOnly: true
+      volumes:
+      - name: config
+        configMap:
+          name: {{ include "beekeeper.name" . | quote }}

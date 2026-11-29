@@ -17,7 +17,8 @@ The new version is landing in parts:
   `config/crd`.
 - `internal/placement`, `internal/pace` and `internal/focus`, the pure functions that decide which
   runner takes a task and when a subscription may start a session ([docs/placement.md](docs/placement.md)).
-- `helm/beekeeper`, a chart that installs no resources.
+- The [Helm chart](helm/beekeeper) installs the CRDs and runs the server with a leader and
+  a standby. See [installation and upgrades](docs/operations.md#installing-the-chart).
 - The generated build, test and release pipeline (CircleCI and GitHub Actions).
 
 ## Development

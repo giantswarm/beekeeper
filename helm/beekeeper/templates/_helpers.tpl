@@ -17,7 +17,7 @@ helm-controller installs) can land on any run of ".", "_" and "-".
 
 {{- define "beekeeper.selectorLabels" -}}
 app.kubernetes.io/name: {{ .Chart.Name }}
-app.kubernetes.io/instance: {{ .Release.Name }}
+app.kubernetes.io/instance: {{ .Release.Name | quote }}
 {{- end }}
 
 {{- define "beekeeper.labels" -}}

@@ -1,6 +1,10 @@
 {
     "$schema": "https://json-schema.org/draft/2020-12/schema",
     "type": "object",
+    "required": [
+        "service",
+        "config"
+    ],
     "additionalProperties": false,
     "properties": {
         "baseDomain": {
@@ -34,6 +38,194 @@
         "clusterID": {
             "type": "string"
         },
+        "config": {
+            "type": "object",
+            "required": [
+                "installation",
+                "oidc",
+                "organizations"
+            ],
+            "additionalProperties": false,
+            "properties": {
+                "hostAccess": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "group": {
+                            "type": "string"
+                        },
+                        "resource": {
+                            "type": "string"
+                        },
+                        "verb": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "installation": {
+                    "type": "string",
+                    "description": "Installation name used when registering runners.",
+                    "minLength": 1
+                },
+                "leases": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "heartbeat": {
+                            "type": "string"
+                        },
+                        "offerAnswer": {
+                            "type": "string"
+                        },
+                        "placementFailure": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "oidc": {
+                    "type": "object",
+                    "required": [
+                        "issuerURL",
+                        "audience"
+                    ],
+                    "additionalProperties": false,
+                    "properties": {
+                        "audience": {
+                            "type": "string",
+                            "minLength": 1
+                        },
+                        "groupsClaim": {
+                            "type": "string"
+                        },
+                        "groupsPrefix": {
+                            "type": "string"
+                        },
+                        "issuerURL": {
+                            "type": "string",
+                            "description": "HTTPS URL of the installation's Dex issuer.",
+                            "pattern": "^https://[^/]+"
+                        },
+                        "usernameClaim": {
+                            "type": "string"
+                        },
+                        "usernamePrefix": {
+                            "type": "string"
+                        }
+                    }
+                },
+                "organizations": {
+                    "type": "array",
+                    "description": "Each namespace must already exist. Names, namespaces and principal client IDs must each be unique.",
+                    "items": {
+                        "type": "object",
+                        "required": [
+                            "name",
+                            "namespace",
+                            "principal"
+                        ],
+                        "additionalProperties": false,
+                        "properties": {
+                            "name": {
+                                "type": "string",
+                                "maxLength": 63,
+                                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                            },
+                            "namespace": {
+                                "type": "string",
+                                "maxLength": 63,
+                                "pattern": "^[a-z0-9]([-a-z0-9]*[a-z0-9])?$"
+                            },
+                            "principal": {
+                                "type": "object",
+                                "required": [
+                                    "clientID"
+                                ],
+                                "additionalProperties": false,
+                                "properties": {
+                                    "clientID": {
+                                        "type": "string",
+                                        "minLength": 1
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "minItems": 1
+                },
+                "placement": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "affinityWait": {
+                            "type": "string"
+                        },
+                        "declineBackoff": {
+                            "type": "string"
+                        },
+                        "limits": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "maxLoad": {
+                                    "type": "number"
+                                },
+                                "minFreeDisk": {
+                                    "type": "string"
+                                },
+                                "minFreeMemory": {
+                                    "type": "string"
+                                },
+                                "minGitHubRemaining": {
+                                    "type": "integer"
+                                }
+                            }
+                        },
+                        "pace": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "headroom": {
+                                    "type": "number"
+                                },
+                                "reservePerSession": {
+                                    "type": "object",
+                                    "additionalProperties": false,
+                                    "properties": {
+                                        "shortWindow": {
+                                            "type": "number"
+                                        },
+                                        "weekly": {
+                                            "type": "number"
+                                        }
+                                    }
+                                },
+                                "shortWindowStop": {
+                                    "type": "number"
+                                },
+                                "staleAfter": {
+                                    "type": "string"
+                                },
+                                "weekLength": {
+                                    "type": "string"
+                                }
+                            }
+                        }
+                    }
+                },
+                "retention": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "properties": {
+                        "sessions": {
+                            "type": "string"
+                        },
+                        "tasks": {
+                            "type": "string"
+                        }
+                    }
+                }
+            }
+        },
         "externalDNSIP": {
             "type": "string"
         },
@@ -58,11 +250,106 @@
             "type": "object",
             "additionalProperties": true
         },
+        "image": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "pullPolicy": {
+                    "type": "string",
+                    "enum": [
+                        "Always",
+                        "IfNotPresent",
+                        "Never"
+                    ]
+                },
+                "registry": {
+                    "type": "string"
+                },
+                "repository": {
+                    "type": "string"
+                },
+                "tag": {
+                    "type": "string",
+                    "description": "Defaults to the chart's appVersion. Set to the image tag when testing a branch."
+                }
+            }
+        },
         "managementCluster": {
             "type": "string"
         },
+        "oidcCABundle": {
+            "type": "string",
+            "description": "Public PEM certificates to trust for OIDC discovery and JWKS in addition to the system roots."
+        },
         "provider": {
             "type": "string"
+        },
+        "resources": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "limits": {
+                    "type": "object",
+                    "properties": {
+                        "memory": {
+                            "type": [
+                                "string",
+                                "number"
+                            ]
+                        }
+                    },
+                    "additionalProperties": {
+                        "type": [
+                            "string",
+                            "number"
+                        ]
+                    }
+                },
+                "requests": {
+                    "type": "object",
+                    "properties": {
+                        "cpu": {
+                            "type": [
+                                "string",
+                                "number"
+                            ]
+                        },
+                        "memory": {
+                            "type": [
+                                "string",
+                                "number"
+                            ]
+                        }
+                    },
+                    "additionalProperties": {
+                        "type": [
+                            "string",
+                            "number"
+                        ]
+                    }
+                }
+            }
+        },
+        "service": {
+            "type": "object",
+            "required": [
+                "port",
+                "metricsPort"
+            ],
+            "additionalProperties": false,
+            "properties": {
+                "metricsPort": {
+                    "type": "integer",
+                    "maximum": 65535,
+                    "minimum": 1024
+                },
+                "port": {
+                    "type": "integer",
+                    "description": "ClusterIP and container port for the runner API and health probes.",
+                    "maximum": 65535,
+                    "minimum": 1024
+                }
+            }
         },
         "subscriptionID": {
             "type": "string"

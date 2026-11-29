@@ -1,0 +1,27 @@
+{{- if eq (int .Values.service.port) (int .Values.service.metricsPort) }}
+{{- fail "service.port and service.metricsPort must differ" }}
+{{- end }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "beekeeper.name" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "beekeeper.labels" . | nindent 4 }}
+data:
+  config.yaml: |
+    {{- $config := deepCopy .Values.config }}
+    {{- if .Values.oidcCABundle }}
+    {{- $_ := set $config.oidc "caFile" "/etc/beekeeper/oidc-ca.pem" }}
+    {{- end }}
+    {{- toYaml $config | nindent 4 }}
+    listen:
+      api: ":{{ .Values.service.port }}"
+      metrics: ":{{ .Values.service.metricsPort }}"
+    leaderElection:
+      name: {{ include "beekeeper.name" . | quote }}
+      namespace: {{ .Release.Namespace | quote }}
+  {{- with .Values.oidcCABundle }}
+  oidc-ca.pem: |
+    {{- . | nindent 4 }}
+  {{- end }}

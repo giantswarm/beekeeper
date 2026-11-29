@@ -1,1 +1,6 @@
-beekeeper is being rebuilt: this chart version installs no resources.
+The Beekeeper API is available at http://{{ include "beekeeper.name" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }} after leader election.
+
+One of the two replicas becomes ready. To check the leader through the Service:
+
+  kubectl -n {{ .Release.Namespace }} port-forward service/{{ include "beekeeper.name" . }} 8080:api
+  curl --fail http://localhost:8080/readyz

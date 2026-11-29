@@ -1,0 +1,60 @@
+suite: coordinator permissions
+release:
+  name: coordinator
+  namespace: services
+templates:
+- templates/rbac-organizations.yaml
+- templates/rbac-access-reviews.yaml
+- templates/rbac-leader.yaml
+values:
+- values/two-organizations.yaml
+tests:
+- it: installs a Role and RoleBinding in each configured namespace
+  template: templates/rbac-organizations.yaml
+  asserts:
+  - hasDocuments:
+      count: 4
+  - equal:
+      path: metadata.namespace
+      value: org-platform
+    documentIndex: 0
+  - equal:
+      path: metadata.namespace
+      value: org-platform
+    documentIndex: 1
+  - equal:
+      path: metadata.namespace
+      value: org-engineering
+    documentIndex: 2
+  - equal:
+      path: metadata.namespace
+      value: org-engineering
+    documentIndex: 3
+  - equal:
+      path: subjects
+      value: [{kind: ServiceAccount, name: coordinator, namespace: services}]
+    documentIndex: 3
+- it: grants only access review creation cluster-wide
+  template: templates/rbac-access-reviews.yaml
+  documentSelector: {path: kind, value: ClusterRole}
+  asserts:
+  - equal:
+      path: rules
+      value:
+      - apiGroups: [authorization.k8s.io]
+        resources: [subjectaccessreviews]
+        verbs: [create]
+- it: reads and renews only this release's Lease
+  template: templates/rbac-leader.yaml
+  documentSelector: {path: kind, value: Role}
+  asserts:
+  - equal:
+      path: metadata.namespace
+      value: services
+  - contains:
+      path: rules
+      content:
+        apiGroups: [coordination.k8s.io]
+        resources: [leases]
+        resourceNames: [coordinator]
+        verbs: [get, update]

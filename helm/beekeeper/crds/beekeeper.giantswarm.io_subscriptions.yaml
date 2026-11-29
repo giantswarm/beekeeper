@@ -1,0 +1,153 @@
+---
+apiVersion: apiextensions.k8s.io/v1
+kind: CustomResourceDefinition
+metadata:
+  annotations:
+    controller-gen.kubebuilder.io/version: v0.23.0
+  name: subscriptions.beekeeper.giantswarm.io
+spec:
+  group: beekeeper.giantswarm.io
+  names:
+    categories:
+    - beekeeper
+    kind: Subscription
+    listKind: SubscriptionList
+    plural: subscriptions
+    singular: subscription
+  scope: Namespaced
+  versions:
+  - additionalPrinterColumns:
+    - jsonPath: .spec.provider
+      name: Provider
+      type: string
+    - jsonPath: .status.reading.weekly
+      name: Weekly
+      type: number
+    - jsonPath: .status.reading.shortWindow
+      name: Short
+      type: number
+    - jsonPath: .status.reading.observedAt
+      name: Observed
+      type: date
+    name: v1alpha1
+    schema:
+      openAPIV3Schema:
+        description: |-
+          Subscription is a provider account, the login inside an agent CLI. Several
+          runners, on one machine or many, may share one.
+        properties:
+          apiVersion:
+            description: |-
+              APIVersion defines the versioned schema of this representation of an object.
+              Servers should convert recognized schemas to the latest internal value, and
+              may reject unrecognized values.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#resources
+            type: string
+          kind:
+            description: |-
+              Kind is a string value representing the REST resource this object represents.
+              Servers may infer this from the endpoint the client submits requests to.
+              Cannot be updated.
+              In CamelCase.
+              More info: https://git.k8s.io/community/contributors/devel/sig-architecture/api-conventions.md#types-kinds
+            type: string
+          metadata:
+            type: object
+          spec:
+            description: |-
+              SubscriptionSpec is a provider account and the rules for its pace. An unset
+              rule takes Beekeeper's default.
+            properties:
+              headroom:
+                description: |-
+                  Headroom is how far, in percent of the week, a task that finishes
+                  started work may run ahead of even pace.
+                maximum: 100
+                minimum: 0
+                type: number
+              provider:
+                description: Provider is the account's provider, such as anthropic,
+                  openai or google.
+                minLength: 1
+                type: string
+              reservePerSession:
+                description: |-
+                  ReservePerSession is the headroom held for a session between its
+                  start and the next reading.
+                properties:
+                  shortWindow:
+                    description: ShortWindow is the share of the short window, such
+                      as five hours.
+                    minimum: 0
+                    type: number
+                  weekly:
+                    description: Weekly is the share of the weekly window.
+                    minimum: 0
+                    type: number
+                type: object
+              shortWindowStop:
+                description: |-
+                  ShortWindowStop is the short window's use, in percent, at which no
+                  session starts.
+                maximum: 100
+                minimum: 0
+                type: number
+              staleAfter:
+                description: StaleAfter is the age at which a reading counts as no
+                  room.
+                type: string
+              unpaced:
+                description: |-
+                  Unpaced marks an account without a weekly budget, such as an API key:
+                  it has no pace and no short window, and every reading fits.
+                type: boolean
+              weekLength:
+                description: 'WeekLength is the length of the weekly window. Default:
+                  168h.'
+                type: string
+            required:
+            - provider
+            type: object
+          status:
+            description: SubscriptionStatus holds a subscription's newest reading.
+            properties:
+              reading:
+                description: |-
+                  Reading is the newest reading of any runner. An older one never
+                  replaces it.
+                properties:
+                  observedAt:
+                    description: ObservedAt is when the provider's numbers were read.
+                    format: date-time
+                    type: string
+                  runner:
+                    description: Runner is the runner that read them.
+                    type: string
+                  shortWindow:
+                    description: ShortWindow is the share of the short window, such
+                      as five hours.
+                    minimum: 0
+                    type: number
+                  shortWindowResetsAt:
+                    description: ShortWindowResetsAt is when the short window starts
+                      again.
+                    format: date-time
+                    type: string
+                  weekly:
+                    description: Weekly is the share of the weekly window.
+                    minimum: 0
+                    type: number
+                  weeklyResetsAt:
+                    description: WeeklyResetsAt is when the weekly window starts again.
+                    format: date-time
+                    type: string
+                required:
+                - observedAt
+                - weeklyResetsAt
+                type: object
+            type: object
+        type: object
+    served: true
+    storage: true
+    subresources:
+      status: {}

@@ -1,2 +1,67 @@
-# The chart installs nothing while beekeeper is being rebuilt.
-{}
+image:
+  registry: gsoci.azurecr.io
+  repository: giantswarm/beekeeper
+  # -- Defaults to the chart's appVersion. Set to the image tag when testing a branch.
+  tag: ""
+  pullPolicy: IfNotPresent  # @schema enum: [Always, IfNotPresent, Never]
+
+service:  # @schema required: true
+  # -- ClusterIP and container port for the runner API and health probes.
+  port: 8080  # @schema required: true; minimum: 1024; maximum: 65535
+  metricsPort: 9090  # @schema required: true; minimum: 1024; maximum: 65535
+
+# -- Public PEM certificates to trust for OIDC discovery and JWKS in addition to the system roots.
+oidcCABundle: ""
+
+# Server configuration. Set the installation, issuer and organizations for your cluster.
+config:  # @schema required: true
+  # -- Installation name used when registering runners.
+  installation: example  # @schema required: true; minLength: 1
+  oidc:  # @schema required: true
+    # -- HTTPS URL of the installation's Dex issuer.
+    issuerURL: https://dex.example.invalid  # @schema required: true; pattern: ^https://[^/]+
+    audience: beekeeper  # @schema required: true; minLength: 1
+    usernameClaim: email
+    usernamePrefix: ""
+    groupsClaim: groups
+    groupsPrefix: ""
+  # -- Each namespace must already exist. Names, namespaces and principal client IDs must each be unique.
+  organizations:  # @schema required: true; minItems: 1
+  - name: example  # @schema required: true; maxLength: 63; pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+    namespace: org-example  # @schema required: true; maxLength: 63; pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
+    principal:  # @schema required: true
+      clientID: example-principal  # @schema required: true; minLength: 1
+  hostAccess:
+    group: beekeeper.giantswarm.io
+    resource: runners
+    verb: get
+  leases:
+    heartbeat: 30s
+    offerAnswer: 30s
+    placementFailure: 30s
+  placement:
+    affinityWait: 5m
+    declineBackoff: 10m
+    limits:
+      maxLoad: 0.9
+      minFreeMemory: 2Gi
+      minFreeDisk: 10Gi
+      minGitHubRemaining: 500
+    pace:
+      weekLength: 168h
+      shortWindowStop: 90  # @schema type: number
+      headroom: 10  # @schema type: number
+      staleAfter: 30m
+      reservePerSession:
+        weekly: 1  # @schema type: number
+        shortWindow: 5  # @schema type: number
+  retention:
+    tasks: 168h
+    sessions: 720h
+
+resources:
+  requests:  # @schema additionalProperties: {type: [string, number]}
+    cpu: 50m  # @schema type: [string, number]
+    memory: 64Mi  # @schema type: [string, number]
+  limits:  # @schema additionalProperties: {type: [string, number]}
+    memory: 256Mi  # @schema type: [string, number]
