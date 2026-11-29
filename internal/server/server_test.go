@@ -34,6 +34,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
+	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
 
 	"github.com/giantswarm/beekeeper/api/v1alpha1"
 	"github.com/giantswarm/beekeeper/internal/auth/authtest"
@@ -291,4 +292,64 @@ leaderElection: {namespace: election, name: runner-coordinator}
 	if second.err == nil || !strings.Contains(second.err.Error(), "leader election lost") {
 		t.Fatalf("lost Lease: %v", second.err)
 	}
+}
+
+// unregistering registers into a shared registry and removes each collector
+// when the test ends, so the test can repeat in one process.
+type unregistering struct {
+	ctrlmetrics.RegistererGatherer
+	t *testing.T
+}
+
+func (r unregistering) Register(c prometheus.Collector) error {
+	if err := r.RegistererGatherer.Register(c); err != nil {
+		return err
+	}
+	r.t.Cleanup(func() { r.Unregister(c) })
+	return nil
+}
+
+func (r unregistering) MustRegister(cs ...prometheus.Collector) {
+	for _, c := range cs {
+		if err := r.Register(c); err != nil {
+			panic(err)
+		}
+	}
+}
+
+// Run registers into controller-runtime's registry, which already holds its
+// own Go and process collectors.
+func TestAddServicesOnControllerRuntimeRegistry(t *testing.T) {
+	cfg, err := config.Parse([]byte(`
+installation: test
+oidc: {issuerURL: "https://issuer.invalid", audience: beekeeper}
+organizations:
+  - {name: example, namespace: org-example, principal: {clientID: example-principal}}
+leaderElection: {namespace: election, name: runner-coordinator}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts, err := managerOptions(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.LeaderElection = false
+	mgr, err := ctrl.NewManager(&rest.Config{Host: "https://unused.invalid"}, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := addServices(t.Context(), mgr, cfg, slog.New(slog.DiscardHandler), unregistering{ctrlmetrics.Registry, t}); err != nil {
+		t.Fatalf("addServices on controller-runtime's registry: %v", err)
+	}
+	families, err := ctrlmetrics.Registry.Gather()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, f := range families {
+		if f.GetName() == "go_goroutines" {
+			return
+		}
+	}
+	t.Fatal("controller-runtime's registry serves no Go metrics")
 }

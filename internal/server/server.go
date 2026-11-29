@@ -6,7 +6,6 @@ package server
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -16,8 +15,6 @@ import (
 	"github.com/giantswarm/mcp-toolkit/health"
 	"github.com/giantswarm/mcp-toolkit/httpx"
 	"github.com/go-logr/logr"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"k8s.io/utils/clock"
 	"k8s.io/utils/ptr"
@@ -86,11 +83,7 @@ func addServices(ctx context.Context, mgr manager.Manager, cfg *config.Config, l
 		log.Warn("OIDC discovery failed", "issuer", cfg.OIDC.IssuerURL, "error", err)
 	}
 
-	for _, c := range []prometheus.Collector{collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{})} {
-		if err := reg.Register(c); err != nil && !errors.As(err, &prometheus.AlreadyRegisteredError{}) {
-			return err
-		}
-	}
+	// controller-runtime's registry already serves the Go and process metrics.
 	m := metrics.New(reg)
 	var current atomic.Pointer[coordinator.Coordinator]
 	reg.MustRegister(coordinator.NewCollector(current.Load))
