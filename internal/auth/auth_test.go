@@ -125,7 +125,7 @@ func TestAuthenticatorCaller(t *testing.T) {
 		},
 		{
 			name:    "a principal token without Beekeeper's audience",
-			raw:     iss.Sign(with(authtest.PrincipalClaims(bbPrincipal, exp), "aud", []string{"forge-pro", bbPrincipal})),
+			raw:     iss.Sign(with(authtest.PrincipalClaims(bbPrincipal, exp), "aud", []string{"pro", bbPrincipal})),
 			err:     auth.ErrInvalidToken,
 			errText: "audience",
 		},
