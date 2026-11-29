@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -57,6 +58,39 @@ func TestPlatformExecutorFactory(t *testing.T) {
 		t.Run(string(access), func(t *testing.T) {
 			platformFactoryOffer(t, configEnv, access)
 		})
+	}
+}
+
+// read is refused before the factory dials any service: the services below do
+// not resolve.
+func TestPlatformExecutorFactoryRefusesGitRead(t *testing.T) {
+	dir := t.TempDir()
+	token := filepath.Join(dir, "service.token")
+	path := filepath.Join(dir, "runner.yaml")
+	config := fmt.Sprintf(`serverURL: https://beekeeper.example.org
+keyFile: key
+hostTokenFile: host.token
+readingsFile: readings.yaml
+git: {access: read}
+executorConfig:
+  organization: example
+  stateDir: %q
+  profiles:
+    - {harness: codex, subscription: work, provider: openai, agent: builder, workspace: source}
+  agentManager: {url: "https://agent-manager.invalid", tokenFile: %q}
+  workspaceManager: {url: "https://workspace-manager.invalid", tokenFile: %q}
+  a2a: {url: "https://a2a.invalid", tokenFile: %q}
+`, filepath.Join(dir, "state"), token, token, token)
+	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := runner.Load(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := executorFactories["platform"](cfg)
+	if err == nil || !strings.Contains(err.Error(), "git access read is not supported by the platform executor") {
+		t.Fatalf("platform factory under read: %T, %v", e, err)
 	}
 }
 

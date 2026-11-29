@@ -45,8 +45,8 @@ type Config struct {
 	A2A                            pb.A2AServiceClient
 	ResolveContext                 func(context.Context, string) (json.RawMessage, error)
 	// GitAccess is the runner's git access. Under none (or empty) sessions
-	// start without a workspace; read and write authorize the profile's
-	// workspace and pass its grant.
+	// start without a workspace; write authorizes the profile's workspace and
+	// passes its grant. read is refused, see ParseGitAccess.
 	GitAccess executor.GitAccess
 }
 
@@ -71,9 +71,9 @@ func New(cfg Config) (*Executor, error) {
 	if cfg.Organization == "" || cfg.StateDir == "" || cfg.AgentManager == nil || cfg.WorkspaceManager == nil || cfg.A2A == nil || len(cfg.Profiles) == 0 {
 		return nil, errors.New("platform executor requires an organization, state directory, managers, A2A client and profiles")
 	}
-	access, err := executor.ParseGitAccess(string(cfg.GitAccess))
+	access, err := ParseGitAccess(string(cfg.GitAccess))
 	if err != nil {
-		return nil, fmt.Errorf("git access: %w", err)
+		return nil, err
 	}
 	cfg.GitAccess = access
 	e := &Executor{config: cfg, profiles: make(map[[3]string]Profile), active: make(map[string]*live)}
@@ -98,6 +98,20 @@ func New(cfg Config) (*Executor, error) {
 		return nil, errors.New("platform state directory must be private to the runner")
 	}
 	return e, nil
+}
+
+// ParseGitAccess reads a runner's git access for the platform executor. It
+// refuses read: a workspace grant cannot be narrowed to read-only, so a read
+// session would get whatever the grant allows, pushing included.
+func ParseGitAccess(s string) (executor.GitAccess, error) {
+	access, err := executor.ParseGitAccess(s)
+	if err != nil {
+		return "", fmt.Errorf("git access: %w", err)
+	}
+	if access == executor.GitRead {
+		return "", errors.New("git access read is not supported by the platform executor: a workspace grant cannot be narrowed to read-only; use none or write")
+	}
+	return access, nil
 }
 
 // Start takes a session-lifetime context. Canceling that context detaches the

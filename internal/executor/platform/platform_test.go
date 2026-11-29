@@ -324,7 +324,7 @@ func TestTurnLifecycle(t *testing.T) {
 
 // Under none the session starts without a workspace: no authorization, no
 // grant, and noWorkspace so that agent-manager does not fall back to the
-// agent's default workspace. read and write pass the workspace grant.
+// agent's default workspace. write passes the workspace grant.
 func TestGitAccessWorkspaceGrant(t *testing.T) {
 	for _, tc := range []struct {
 		name    string
@@ -333,7 +333,6 @@ func TestGitAccessWorkspaceGrant(t *testing.T) {
 	}{
 		{"default", "", false},
 		{"none", executor.GitNone, false},
-		{"read", executor.GitRead, true},
 		{"write", executor.GitWrite, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -367,11 +366,20 @@ func TestGitAccessWorkspaceGrant(t *testing.T) {
 	}
 }
 
-func TestNewRejectsUnknownGitAccess(t *testing.T) {
-	l := newLab(t)
-	l.cfg.GitAccess = "admin"
-	if _, err := New(l.cfg); err == nil || !strings.Contains(err.Error(), "none, read, write") {
-		t.Fatalf("unknown git access: %v", err)
+// read is refused at construction: the workspace grant cannot be narrowed to
+// read-only.
+func TestNewRejectsGitAccess(t *testing.T) {
+	for access, want := range map[executor.GitAccess]string{
+		"admin":          "none, read, write",
+		executor.GitRead: "git access read is not supported by the platform executor",
+	} {
+		t.Run(string(access), func(t *testing.T) {
+			l := newLab(t)
+			l.cfg.GitAccess = access
+			if _, err := New(l.cfg); err == nil || !strings.Contains(err.Error(), want) {
+				t.Fatalf("git access %q: %v", access, err)
+			}
+		})
 	}
 }
 

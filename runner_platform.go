@@ -103,6 +103,10 @@ func newPlatformExecutor(cfg runner.Config) (_ executor.Executor, err error) {
 	if !filepath.IsAbs(settings.StateDir) {
 		return nil, errors.New("platform stateDir must be an absolute path")
 	}
+	// Refuse an unsupported git access before dialing any service.
+	if _, err := platform.ParseGitAccess(string(cfg.Git.Access)); err != nil {
+		return nil, err
+	}
 	edge, err := settings.A2A.endpoint()
 	if err != nil {
 		return nil, fmt.Errorf("A2A: %w", err)

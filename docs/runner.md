@@ -80,11 +80,12 @@ The local executor enforces the level in its host proxy. See
 The platform executor decides the session's workspace. Under `none` it asks
 the workspace-manager for no grant, leaves the profile's workspace unused and
 starts each session with agent-manager's `noWorkspace`, so the session has no
-workspace and no repository. Under `read` and `write` it authorizes the
-profile's workspace and passes the grant to `start_session`; it does not tell
-the two levels apart. Whether cluster egress injects a git credential into a
-session on a granted workspace is open: check it before setting `read` or
-`write` for a platform runner.
+workspace and no repository. Under `write` it authorizes the profile's
+workspace and passes the grant to `start_session`. It refuses `read` at
+startup: a workspace grant cannot be narrowed to read-only, so the session
+would get whatever the grant allows. Whether cluster egress injects a git
+credential into a session on a granted workspace is open: check it before
+setting `write` for a platform runner.
 
 ## Publish host observations
 
