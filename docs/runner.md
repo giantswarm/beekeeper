@@ -59,8 +59,12 @@ The process holds one offer stream. After the coordinator acknowledges an
 acceptance with a session, the runner starts its executor. The executor reports
 progress and the terminal outcome. The runner sends heartbeats every third of
 the advertised lease, including while the executor starts. A stream reconnect
-preserves running sessions. After a process exit, heartbeats stop and the
-coordinator expires the lease.
+preserves running sessions. On a process restart, the runner checks its
+executor's recorded tasks against the coordinator on the first connection.
+Restart the platform runner with the same identity and state directory before
+the heartbeat lease expires to resume its turns and report their outcomes.
+Local and fake sessions end with the runner process. Their tasks become
+`Lost` when the lease expires, or `Canceled` if cancellation was requested.
 
 The command's executor registry constructs the selected executor on the host.
 When wiring a local or platform executor, its factory supplies clients authenticated

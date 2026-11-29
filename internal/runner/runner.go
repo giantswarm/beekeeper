@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/fsnotify/fsnotify"
 
+	"github.com/giantswarm/beekeeper/api/v1alpha1"
 	"github.com/giantswarm/beekeeper/internal/executor"
 	api "github.com/giantswarm/beekeeper/pkg/runnerapi"
 )
@@ -24,6 +26,7 @@ type process struct {
 	heartbeat atomic.Pointer[heartbeat]
 	client
 	executor     executor.Executor
+	pending      []string // startup snapshot from executor.Resumer
 	log          *slog.Logger
 	observations observations
 	mu           sync.Mutex
@@ -54,6 +57,12 @@ func Run(ctx context.Context, cfg Config, exec executor.Executor, log *slog.Logg
 	}
 	ctx, stop := context.WithCancel(ctx)
 	defer func() { stop(); p.workers.Wait() }()
+	if resumer, ok := exec.(executor.Resumer); ok {
+		p.pending, err = resumer.Pending()
+		if err != nil {
+			return fmt.Errorf("list recorded sessions: %w", err)
+		}
+	}
 	delay := 250 * time.Millisecond
 	for ctx.Err() == nil {
 		// Publish before connecting. An old pressure snapshot must not open
@@ -111,6 +120,9 @@ func (p *process) stream(ctx context.Context, w *fsnotify.Watcher) (bool, error)
 	}
 	p.mu.Unlock()
 	p.log.Info("runner connected", "runner", hello.Runner, "lease", hello.Lease.Duration)
+	if err := p.resumePending(ctx); err != nil {
+		return true, err
+	}
 	messages := make(chan api.Message)
 	readErr := make(chan error, 1)
 	go func() {
@@ -163,6 +175,30 @@ func (p *process) stream(ctx context.Context, w *fsnotify.Watcher) (bool, error)
 	}
 }
 
+func (p *process) resumePending(ctx context.Context) error {
+	for len(p.pending) > 0 {
+		task := p.pending[0]
+		// An executor may replay an interrupted start. Renew the placement
+		// first so an expired task cannot start more work.
+		r := api.SessionReport{Task: task, Phase: v1alpha1.SessionRunning}
+		err := p.post(ctx, api.PathSession, r, nil)
+		switch {
+		case err == nil:
+			p.track(ctx, r, func(ctx context.Context, report func(api.SessionReport)) error {
+				return p.executor.(executor.Resumer).Resume(ctx, task, report)
+			})
+		case isStatus(err, http.StatusConflict):
+			// The coordinator has already released the placement. Stop any
+			// remote work still running under this executor's record.
+			p.stopLostSession(ctx, task, p.heartbeat.Load().interval)
+		default:
+			return err // Keep this and the remaining records for the next connection.
+		}
+		p.pending = p.pending[1:]
+	}
+	return nil
+}
+
 func (p *process) session(task string) *session {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -204,7 +240,9 @@ func (p *process) offer(ctx context.Context, offer api.Offer) error {
 		if ack.Session == "" {
 			return errors.New("acceptance response has no session")
 		}
-		p.start(ctx, offer)
+		p.track(ctx, api.SessionReport{Task: offer.Task, Phase: v1alpha1.SessionStarted}, func(ctx context.Context, report func(api.SessionReport)) error {
+			return p.executor.Start(ctx, offer, report)
+		})
 	}
 	return nil
 }

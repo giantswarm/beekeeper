@@ -18,3 +18,12 @@ type Executor interface {
 	// Canceled once the executor observed it stopped.
 	Cancel(ctx context.Context, task string) error
 }
+
+// Resumer is implemented by executors whose sessions survive a runner restart.
+type Resumer interface {
+	// Pending lists recorded tasks that may still owe the coordinator an outcome.
+	Pending() ([]string, error)
+	// Resume reattaches to the recorded task after the coordinator confirms
+	// ownership. Its context and report callback have the same lifetime as Start's.
+	Resume(ctx context.Context, task string, report func(runnerapi.SessionReport)) error
+}

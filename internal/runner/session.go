@@ -50,18 +50,18 @@ func (s *session) notify() {
 	}
 }
 
-func (p *process) start(ctx context.Context, offer api.Offer) {
+func (p *process) track(ctx context.Context, initial api.SessionReport, attach func(context.Context, func(api.SessionReport)) error) {
 	s := &session{
-		latest: api.SessionReport{Task: offer.Task, Phase: v1alpha1.SessionStarted},
+		latest: initial,
 		update: make(chan struct{}, 1), cancel: make(chan struct{}), done: make(chan struct{}),
 	}
 	p.mu.Lock()
-	p.tasks[offer.Task] = s
+	p.tasks[initial.Task] = s
 	p.mu.Unlock()
 
 	ctx, stop := context.WithCancel(ctx)
 	p.workers.Go(func() {
-		if err := p.executor.Start(ctx, offer, s.report); err != nil {
+		if err := attach(ctx, s.report); err != nil {
 			s.report(api.SessionReport{Phase: v1alpha1.SessionFailed, Reason: err.Error()})
 			return
 		}
@@ -82,12 +82,12 @@ func (p *process) start(ctx context.Context, offer api.Offer) {
 		for ctx.Err() == nil && !s.terminal() {
 			interval := p.heartbeat.Load().interval
 			call, cancel := context.WithTimeout(ctx, interval)
-			err := p.executor.Cancel(call, offer.Task)
+			err := p.executor.Cancel(call, initial.Task)
 			cancel()
 			if err == nil {
 				return
 			}
-			p.log.Warn("canceling session", "task", offer.Task, "error", err)
+			p.log.Warn("canceling session", "task", initial.Task, "error", err)
 			select {
 			case <-ctx.Done():
 			case <-time.After(interval):
@@ -98,7 +98,7 @@ func (p *process) start(ctx context.Context, offer api.Offer) {
 		defer func() {
 			stop()
 			p.mu.Lock()
-			delete(p.tasks, offer.Task)
+			delete(p.tasks, initial.Task)
 			close(s.done)
 			p.mu.Unlock()
 		}()
@@ -146,13 +146,17 @@ func (p *process) reportSession(ctx context.Context, s *session) {
 			// The coordinator no longer recognizes the placement or its
 			// lease expired. Stop any work still running at the executor.
 			if !s.terminal() {
-				call, cancel := context.WithTimeout(ctx, hb.interval)
-				if stopErr := p.executor.Cancel(call, r.Task); stopErr != nil {
-					p.log.Warn("stopping lost session", "task", r.Task, "error", stopErr)
-				}
-				cancel()
+				p.stopLostSession(ctx, r.Task, hb.interval)
 			}
 			return
 		}
+	}
+}
+
+func (p *process) stopLostSession(ctx context.Context, task string, timeout time.Duration) {
+	call, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	if err := p.executor.Cancel(call, task); err != nil {
+		p.log.Warn("stopping lost session", "task", task, "error", err)
 	}
 }
