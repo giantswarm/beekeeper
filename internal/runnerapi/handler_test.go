@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -43,7 +44,7 @@ const (
 var start = time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 
 const testConfig = `
-installation: gazelle
+installation: example
 oidc: {issuerURL: https://dex.example.io, audience: beekeeper}
 organizations:
   - {name: bumblebee, namespace: org-bumblebee, principal: {clientID: bumblebee-principal}}
@@ -468,4 +469,30 @@ type downVerifier struct{}
 
 func (downVerifier) Verify(context.Context, string) (*auth.Token, error) {
 	return nil, errors.Join(auth.ErrIssuerUnavailable, errors.New("connection refused"))
+}
+
+func TestReportUsageOverHTTP(t *testing.T) {
+	e := newEnv(t)
+	r := e.register(alice, bumblebee, "laptop", 1, docker)
+	r.ready(bumblebee)
+	r.stream()
+	e.clk.Step(10 * time.Second)
+	report := api.UsageReport{Subscription: "claude-" + bumblebee, Weekly: 12, ShortWindow: 6, WeeklyResetsAt: start.Add(84 * time.Hour), ObservedAt: e.clk.Now()}
+	for _, kept := range []bool{true, false} {
+		body := r.mustPost("/usage", report)
+		var got api.UsageResponse
+		if err := json.Unmarshal(body, &got); err != nil || got.Kept != kept {
+			t.Fatalf("usage = %s, want kept=%t", body, kept)
+		}
+		report.ObservedAt = start
+	}
+	list, err := e.c.ListRunners(e.ctx, principal(bumblebee), "")
+	if err != nil || list.Count != 1 {
+		t.Fatalf("list_runners = %+v, %v", list, err)
+	}
+	got := list.Runners[0]
+	if got.Name != r.name || got.Host != alice || got.Slots != 1 || !got.Connected || got.LastSeen == nil || !got.LastSeen.Equal(e.clk.Now()) ||
+		len(got.Harnesses) != 1 || got.Harnesses[0].Subscription != report.Subscription || !slices.Equal(got.Capabilities, []string{docker}) {
+		t.Errorf("list_runners after usage report = %+v", got)
+	}
 }

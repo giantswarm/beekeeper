@@ -15,7 +15,7 @@ const (
 
 func TestRun(t *testing.T) {
 	bad := filepath.Join(t.TempDir(), "config.yaml")
-	if err := os.WriteFile(bad, []byte("installation: gazelle\n"), 0o600); err != nil {
+	if err := os.WriteFile(bad, []byte("installation: example\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	tests := []struct {

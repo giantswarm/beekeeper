@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"strings"
@@ -136,57 +137,13 @@ func DexSubject(userID, connID string) string {
 // IsClientSubject reports whether sub is the client's own subject: Dex's
 // IDTokenSubject with user_id clientID and an empty connector.
 func IsClientSubject(sub, clientID string) bool {
-	b, err := base64.RawURLEncoding.DecodeString(sub)
-	if err != nil {
-		return false
-	}
-	fields := map[uint64]string{}
-	for len(b) > 0 {
-		tag, n := uvarint(b)
-		if n == 0 || tag&7 != 2 {
-			return false
-		}
-		b = b[n:]
-		size, n := uvarint(b)
-		rest := b[n:]
-		if n == 0 || size > uint64(len(rest)) {
-			return false
-		}
-		field := tag >> 3
-		if _, dup := fields[field]; dup || (field != 1 && field != 2) {
-			return false
-		}
-		fields[field] = string(rest[:size])
-		b = rest[size:]
-	}
-	return fields[1] == clientID && fields[2] == ""
+	return sub == DexClientSubject(clientID)
 }
 
 func appendField(b []byte, field uint64, s string) []byte {
-	b = appendUvarint(b, field<<3|2)
-	b = appendUvarint(b, uint64(len(s)))
+	b = binary.AppendUvarint(b, field<<3|2)
+	b = binary.AppendUvarint(b, uint64(len(s)))
 	return append(b, s...)
-}
-
-func appendUvarint(b []byte, v uint64) []byte {
-	for v >= 0x80 {
-		b = append(b, byte(v)|0x80)
-		v >>= 7
-	}
-	return append(b, byte(v))
-}
-
-// uvarint decodes a protobuf varint and returns it with its length, or a
-// length of 0 when b holds none.
-func uvarint(b []byte) (uint64, int) {
-	var v uint64
-	for i := 0; i < len(b) && i < 10; i++ {
-		v |= uint64(b[i]&0x7f) << (7 * i)
-		if b[i] < 0x80 {
-			return v, i + 1
-		}
-	}
-	return 0, 0
 }
 
 // Authenticator verifies and classifies bearer tokens.

@@ -11,7 +11,7 @@ import (
 )
 
 const minimal = `
-installation: gazelle
+installation: example
 oidc:
   issuerURL: https://dex.example.io
   audience: beekeeper
@@ -96,10 +96,10 @@ func TestParseInvalid(t *testing.T) {
 		name, yaml, want string
 	}{
 		{"unknown field", minimal + "colour: blue\n", `unknown field "colour"`},
-		{"no installation", strings.Replace(minimal, "installation: gazelle", "", 1), "installation is required"},
+		{"no installation", strings.Replace(minimal, "installation: example", "", 1), "installation is required"},
 		{"http issuer", strings.Replace(minimal, "https://", "http://", 1), "oidc.issuerURL must be an https URL"},
 		{"no audience", strings.Replace(minimal, "audience: beekeeper", "", 1), "oidc.audience is required"},
-		{"no organizations", "installation: gazelle\noidc: {issuerURL: https://dex.example.io, audience: beekeeper}\n", "at least one is required"},
+		{"no organizations", "installation: example\noidc: {issuerURL: https://dex.example.io, audience: beekeeper}\n", "at least one is required"},
 		{"bad name", strings.Replace(minimal, "name: bumblebee", "name: Bumble_bee", 1), `organizations[0].name "Bumble_bee"`},
 		{"no principal", strings.Replace(minimal, "principal: {clientID: bumblebee-principal}", "principal: {}", 1), "principal.clientID is required"},
 		{"principal is beekeeper", strings.Replace(minimal, "clientID: bumblebee-principal", "clientID: beekeeper", 1), "must not be Beekeeper's own client"},

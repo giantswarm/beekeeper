@@ -47,6 +47,9 @@ func (s *SubjectAccessReviewer) Review(ctx context.Context, person Caller, names
 	if sar.Status.Allowed && !sar.Status.Denied {
 		return true, "", nil
 	}
+	if !sar.Status.Denied && sar.Status.EvaluationError != "" {
+		return false, "", fmt.Errorf("review access of %s to %s: %s", person.Username, namespace, sar.Status.EvaluationError)
+	}
 	reason := fmt.Sprintf("%s may not %s %s.%s in %s", person.Username, s.attrs.Verb, s.attrs.Resource, s.attrs.Group, namespace)
 	if sar.Status.Reason != "" {
 		reason += ": " + sar.Status.Reason

@@ -83,6 +83,7 @@ func (c *Coordinator) checkHost(ctx context.Context, r *runner, now time.Time) b
 	if err != nil {
 		c.log.Error("checking a runner's host failed", "namespace", r.obj.Namespace, "runner", r.obj.Name, "host", r.obj.Spec.Host, "error", err)
 		r.accessRetryAt = now.Add(retryAfter)
+		c.recordAccess(ctx, r, *c.liveAccess(r, now))
 		return false
 	}
 	c.recordAccess(ctx, r, v1alpha1.HostAccess{Allowed: ok, Reason: reason, CheckedAt: *timePtr(now)})

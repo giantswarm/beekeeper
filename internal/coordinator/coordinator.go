@@ -98,9 +98,10 @@ type task struct {
 
 // runner is a Runner with its stream and its host's newest token.
 type runner struct {
-	obj  *v1alpha1.Runner
-	conn *Conn
-	host *auth.HostToken
+	obj      *v1alpha1.Runner
+	conn     *Conn
+	host     *auth.HostToken
+	lastSeen time.Time // latest authenticated request, including session heartbeats
 	// accessRetryAt is when to check the host again after a check failed.
 	accessRetryAt time.Time
 }

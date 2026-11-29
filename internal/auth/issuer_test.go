@@ -110,3 +110,47 @@ func TestIssuerVerifierRefusals(t *testing.T) {
 		t.Error("a missing CA bundle is accepted")
 	}
 }
+
+func TestDiscoveryRetriesOnlyAnOutage(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		status    int
+		wantErr   error
+		wantCalls int32
+	}{
+		{"configuration refusal", http.StatusForbidden, auth.ErrInvalidToken, 1},
+		{"Dex unavailable", http.StatusServiceUnavailable, auth.ErrIssuerUnavailable, 2},
+		{"interrupted discovery", http.StatusOK, auth.ErrIssuerUnavailable, 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			iss := authtest.NewIssuer()
+			var calls atomic.Int32
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if calls.Add(1) == 1 {
+					if tc.status == http.StatusOK {
+						w.Header().Set("Content-Length", "100")
+						_, _ = w.Write([]byte("{"))
+						return
+					}
+					http.Error(w, "discovery failed", tc.status)
+					return
+				}
+				_, _ = w.Write(iss.Discovery(iss.URL + "/keys"))
+			}))
+			t.Cleanup(srv.Close)
+			iss.URL = srv.URL
+			client, err := auth.HTTPClient("")
+			if err != nil {
+				t.Fatal(err)
+			}
+			v := auth.NewIssuerVerifier(t.Context(), iss.URL, authtest.Audience, client, time.Now)
+			if _, err := v.Discover(); !errors.Is(err, tc.wantErr) {
+				t.Fatalf("first discovery = %v, want %v", err, tc.wantErr)
+			}
+			_, err = v.Discover()
+			if calls.Load() != tc.wantCalls || (tc.wantCalls == 2 && err != nil) || (tc.wantCalls == 1 && !errors.Is(err, tc.wantErr)) {
+				t.Errorf("second discovery = %v, calls = %d", err, calls.Load())
+			}
+		})
+	}
+}

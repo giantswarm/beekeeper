@@ -315,6 +315,17 @@ func (c *Coordinator) Answer(ctx context.Context, ref RunnerRef, a runnerapi.Ans
 		return runnerapi.AnswerResponse{}, nil
 	}
 
+	// Access can expire between receiving an offer and accepting it.
+	if !c.checkHost(ctx, r, now) {
+		if err := c.requeue(ctx, t, nil); err != nil {
+			return runnerapi.AnswerResponse{}, err
+		}
+		c.withdraw(ref.Namespace, ref.Name, a.Task)
+		c.m.Offers.WithLabelValues(org, metrics.OfferWithdrawn).Inc()
+		c.reconcile(ctx)
+		return runnerapi.AnswerResponse{}, c.refuse("answer", "host_access", ref.caller(), "the host may no longer accept this offer")
+	}
+
 	n := t.obj.Status.Placements + 1
 	s := &v1alpha1.AgentSession{
 		ObjectMeta: metav1.ObjectMeta{Name: sessionName(t.obj.Name, n), Namespace: ref.Namespace},

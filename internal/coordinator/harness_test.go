@@ -42,7 +42,7 @@ const (
 var start = time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
 
 const testConfig = `
-installation: gazelle
+installation: example
 oidc: {issuerURL: https://dex.example.io, audience: beekeeper}
 organizations:
   - {name: bumblebee, namespace: org-bumblebee, principal: {clientID: bumblebee-principal}}

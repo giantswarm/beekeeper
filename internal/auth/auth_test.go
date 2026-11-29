@@ -33,7 +33,7 @@ var now = time.Date(2026, 11, 28, 12, 0, 0, 0, time.UTC)
 func testConfig(t *testing.T) *config.Config {
 	t.Helper()
 	c, err := config.Parse([]byte(`
-installation: gazelle
+installation: example
 oidc: {issuerURL: https://dex.example.io, audience: beekeeper, groupsPrefix: "dex:"}
 organizations:
   - {name: bumblebee, namespace: org-bumblebee, principal: {clientID: bumblebee-principal}}
@@ -62,6 +62,7 @@ func TestDexClientSubject(t *testing.T) {
 		{"the plain client ID", bbPrincipal, false},
 		{"not base64", "not base64!", false},
 		{"a truncated message", want[:10], false},
+		{"a subject with an extra empty connector field", "ChNidW1ibGViZWUtcHJpbmNpcGFsEgA", false},
 		{"an unknown field", "ChNidW1ibGViZWUtcHJpbmNpcGFsGgA", false},
 	}
 	for _, tt := range tests {
@@ -232,12 +233,14 @@ func TestSubjectAccessReviewer(t *testing.T) {
 		t.Fatal(err)
 	}
 	var got authorizationv1.SubjectAccessReviewSpec
-	allow := map[string]bool{"alice@example.com": true}
+	allow := map[string]bool{alice: true}
+	var evaluationError string
 	c := fake.NewClientBuilder().WithScheme(scheme).WithInterceptorFuncs(interceptor.Funcs{
 		Create: func(_ context.Context, _ client.WithWatch, obj client.Object, _ ...client.CreateOption) error {
 			sar := obj.(*authorizationv1.SubjectAccessReview)
 			got = sar.Spec
 			sar.Status.Allowed = allow[sar.Spec.User]
+			sar.Status.EvaluationError = evaluationError
 			return nil
 		},
 	}).Build()
@@ -254,5 +257,10 @@ func TestSubjectAccessReviewer(t *testing.T) {
 	ok, reason, err := r.Review(context.Background(), auth.Caller{Kind: auth.KindPerson, Username: "mallory@example.com"}, bumblebee)
 	if err != nil || ok || reason != "mallory@example.com may not get runners.beekeeper.giantswarm.io in org-bumblebee" {
 		t.Errorf("mallory: allowed = %v, reason = %q, err = %v", ok, reason, err)
+	}
+	evaluationError = "authorizer unavailable"
+	ok, _, err = r.Review(t.Context(), auth.Caller{Kind: auth.KindPerson, Username: "mallory@example.com"}, bumblebee)
+	if err == nil || ok || !strings.Contains(err.Error(), evaluationError) {
+		t.Errorf("inconclusive review: allowed = %v, err = %v", ok, err)
 	}
 }

@@ -9,12 +9,14 @@
 package auth
 
 import (
+	"bytes"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"os"
@@ -93,8 +95,8 @@ func verify(ctx context.Context, v *oidc.IDTokenVerifier, raw string) (*Token, e
 }
 
 // IssuerVerifier verifies the tokens of an issuer it discovers on first use.
-// Discovery and the JWKS share one HTTP client. Until discovery succeeds,
-// every Verify tries it again: an issuer that doesn't answer fails with
+// Discovery and the JWKS share one HTTP client. Discovery is retried only
+// after an outage: an issuer that doesn't answer fails with
 // ErrIssuerUnavailable, one that answers wrongly (a certificate it doesn't
 // trust, a 4xx, a different issuer) with ErrInvalidToken.
 type IssuerVerifier struct {
@@ -103,8 +105,9 @@ type IssuerVerifier struct {
 	audience string
 	now      func() time.Time
 
-	mu       sync.Mutex
-	verifier *oidc.IDTokenVerifier
+	mu           sync.Mutex
+	verifier     *oidc.IDTokenVerifier
+	discoveryErr error
 }
 
 // NewIssuerVerifier verifies tokens of issuerURL for audience. ctx bounds
@@ -117,22 +120,24 @@ func NewIssuerVerifier(ctx context.Context, issuerURL, audience string, client *
 func (v *IssuerVerifier) Discover() (*oidc.IDTokenVerifier, error) {
 	v.mu.Lock()
 	defer v.mu.Unlock()
-	if v.verifier != nil {
-		return v.verifier, nil
+	if v.verifier != nil || v.discoveryErr != nil {
+		return v.verifier, v.discoveryErr
 	}
 	p, err := oidc.NewProvider(v.ctx, v.issuer)
 	if err != nil {
 		if isOutage(err) {
 			return nil, fmt.Errorf("%w: discover %s: %w", ErrIssuerUnavailable, v.issuer, err)
 		}
-		return nil, fmt.Errorf("%w: discover %s: %w", ErrInvalidToken, v.issuer, err)
+		v.discoveryErr = fmt.Errorf("%w: discover %s: %w", ErrInvalidToken, v.issuer, err)
+		return nil, v.discoveryErr
 	}
 	var meta struct {
 		JWKSURL string   `json:"jwks_uri"`
 		Algs    []string `json:"id_token_signing_alg_values_supported"`
 	}
 	if err := p.Claims(&meta); err != nil || meta.JWKSURL == "" {
-		return nil, fmt.Errorf("%w: discover %s: no jwks_uri", ErrInvalidToken, v.issuer)
+		v.discoveryErr = fmt.Errorf("%w: discover %s: no jwks_uri", ErrInvalidToken, v.issuer)
+		return nil, v.discoveryErr
 	}
 	cfg := VerifierConfig(v.audience, v.now)
 	cfg.SupportedSigningAlgs = meta.Algs
@@ -179,11 +184,25 @@ type outageTransport struct{ base http.RoundTripper }
 
 func (t outageTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.base.RoundTrip(req)
-	if err != nil || resp.StatusCode < 500 {
-		return resp, err
+	if err != nil {
+		return nil, err
 	}
-	_ = resp.Body.Close()
-	return nil, &statusError{status: resp.Status}
+	if resp.StatusCode >= 500 {
+		_ = resp.Body.Close()
+		return nil, &statusError{status: resp.Status}
+	}
+	if resp.StatusCode == http.StatusOK {
+		// go-oidc drops the underlying error if an issuer disconnects while
+		// it reads discovery or keys. Finish that read in the transport so
+		// a truncated transfer remains distinguishable from malformed JSON.
+		body, err := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		resp.Body = io.NopCloser(bytes.NewReader(body))
+	}
+	return resp, nil
 }
 
 // isOutage reports whether an error says the issuer didn't answer, as
@@ -196,6 +215,10 @@ func isOutage(err error) bool {
 	case errors.As(err, &se),
 		errors.Is(err, syscall.ECONNREFUSED),
 		errors.Is(err, syscall.ECONNRESET),
+		errors.Is(err, syscall.EHOSTUNREACH),
+		errors.Is(err, syscall.ENETUNREACH),
+		errors.Is(err, io.EOF),
+		errors.Is(err, io.ErrUnexpectedEOF),
 		errors.Is(err, context.DeadlineExceeded):
 		return true
 	case errors.As(err, &dns):

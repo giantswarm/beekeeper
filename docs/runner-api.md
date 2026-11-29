@@ -85,13 +85,15 @@ Then, as they happen:
 - An open stream is the runner's `status.connected`. A runner without one
   gets no offer.
 - A new stream replaces the runner's old one, which ends.
-- On connecting, the runner gets its unanswered offers and unconfirmed
+- On connecting, Beekeeper checks host access again before sending any
+  unanswered offer. The runner gets its eligible offers and unconfirmed
   cancels again, so a runner that reconnects, to the same Beekeeper or to a
   new leader, misses nothing.
 
 ### Answers
 
-- Accepting starts the task (`Started`) and records its session, named
+- Accepting checks host access again. If access has lapsed, the task returns
+  to the queue. Otherwise Beekeeper starts it (`Started`) and records its session, named
   `<task>-<n>` for its n-th placement.
 - Declining puts the task back to `Queued` with the decline recorded. The
   runner isn't offered that task again within the decline backoff, so it

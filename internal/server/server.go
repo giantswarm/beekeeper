@@ -20,6 +20,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus/collectors"
 	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"k8s.io/utils/clock"
+	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/manager"
 	ctrlmetrics "sigs.k8s.io/controller-runtime/pkg/metrics"
@@ -42,25 +43,39 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	if err != nil {
 		return fmt.Errorf("kubernetes client configuration: %w", err)
 	}
-	scheme, err := store.NewScheme()
+	opts, err := managerOptions(cfg)
 	if err != nil {
 		return err
 	}
-	mgr, err := ctrl.NewManager(restConfig, ctrl.Options{
-		Scheme: scheme,
-		Cache:  store.CacheOptions(cfg.Namespaces()),
-		// Beekeeper serves its own metrics and probes.
+	mgr, err := ctrl.NewManager(restConfig, opts)
+	if err != nil {
+		return fmt.Errorf("manager: %w", err)
+	}
+	if err := addServices(ctx, mgr, cfg, log, ctrlmetrics.Registry); err != nil {
+		return err
+	}
+	log.Info("serving", "api", cfg.Listen.API, "metrics", cfg.Listen.Metrics, "installation", cfg.Installation)
+	return mgr.Start(ctx)
+}
+
+func managerOptions(cfg *config.Config) (ctrl.Options, error) {
+	scheme, err := store.NewScheme()
+	if err != nil {
+		return ctrl.Options{}, err
+	}
+	return ctrl.Options{
+		Scheme:                        scheme,
+		Cache:                         store.CacheOptions(cfg.Namespaces()),
 		Metrics:                       metricsserver.Options{BindAddress: "0"},
 		HealthProbeBindAddress:        "0",
 		LeaderElection:                true,
 		LeaderElectionID:              cfg.LeaderElection.Name,
 		LeaderElectionNamespace:       cfg.LeaderElection.Namespace,
 		LeaderElectionReleaseOnCancel: true,
-	})
-	if err != nil {
-		return fmt.Errorf("manager: %w", err)
-	}
+	}, nil
+}
 
+func addServices(ctx context.Context, mgr manager.Manager, cfg *config.Config, log *slog.Logger, reg ctrlmetrics.RegistererGatherer) error {
 	clk := clock.RealClock{}
 	issuerClient, err := auth.HTTPClient(cfg.OIDC.CAFile)
 	if err != nil {
@@ -68,10 +83,9 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	}
 	verifier := auth.NewIssuerVerifier(ctx, cfg.OIDC.IssuerURL, cfg.OIDC.Audience, issuerClient, clk.Now)
 	if _, err := verifier.Discover(); err != nil {
-		log.Warn("discovering the token issuer failed; every request tries again", "issuer", cfg.OIDC.IssuerURL, "error", err)
+		log.Warn("OIDC discovery failed", "issuer", cfg.OIDC.IssuerURL, "error", err)
 	}
 
-	reg := ctrlmetrics.Registry
 	for _, c := range []prometheus.Collector{collectors.NewGoCollector(), collectors.NewProcessCollector(collectors.ProcessCollectorOpts{})} {
 		if err := reg.Register(c); err != nil && !errors.As(err, &prometheus.AlreadyRegisteredError{}) {
 			return err
@@ -122,18 +136,12 @@ func Run(ctx context.Context, cfg *config.Config, log *slog.Logger) error {
 	metricsMux := http.NewServeMux()
 	metricsMux.Handle("/metrics", promhttp.HandlerFor(reg, promhttp.HandlerOpts{}))
 	metricsSrv := &http.Server{Addr: cfg.Listen.Metrics, Handler: metricsMux, ReadHeaderTimeout: 10 * time.Second}
+	// The manager stops the coordinator (including open runner streams) before
+	// draining its HTTP servers and releasing the Lease.
 	for _, srv := range []*http.Server{api, metricsSrv} {
-		if err := mgr.Add(everyReplica(func(ctx context.Context) error { return httpx.Run(ctx, srv, 0) })); err != nil {
+		if err := mgr.Add(&manager.Server{Server: srv, ShutdownTimeout: ptr.To(httpx.DefaultShutdownTimeout)}); err != nil {
 			return err
 		}
 	}
-	log.Info("serving", "api", cfg.Listen.API, "metrics", cfg.Listen.Metrics, "installation", cfg.Installation)
-	return mgr.Start(ctx)
+	return nil
 }
-
-// everyReplica runs on every replica, not only the leader.
-type everyReplica func(ctx context.Context) error
-
-func (f everyReplica) Start(ctx context.Context) error { return f(ctx) }
-
-func (everyReplica) NeedLeaderElection() bool { return false }

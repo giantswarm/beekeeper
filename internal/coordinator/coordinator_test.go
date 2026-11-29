@@ -503,7 +503,7 @@ func TestRegister(t *testing.T) {
 	}
 	var stored v1alpha1.Runner
 	e.stored(bumblebeeNS, "laptop", &stored)
-	if stored.Spec.Host != alice || stored.Spec.Installation != "gazelle" || stored.Spec.Kind != v1alpha1.RunnerLocal || stored.Spec.KeyHash != auth.HashRunnerKey(r.key) {
+	if stored.Spec.Host != alice || stored.Spec.Installation != "example" || stored.Spec.Kind != v1alpha1.RunnerLocal || stored.Spec.KeyHash != auth.HashRunnerKey(r.key) {
 		t.Errorf("runner = %+v", stored.Spec)
 	}
 
@@ -554,6 +554,9 @@ func TestRegister(t *testing.T) {
 	}
 	if _, err := e.c.AuthenticateRunner(e.ctx, auth.HashRunnerKey(r.key), e.hostToken(alice, time.Hour)); !errors.Is(err, coordinator.ErrUnauthenticated) {
 		t.Errorf("the old key after a rotation: %v", err)
+	}
+	if err := e.c.DeregisterRunner(e.ctx, r.ref, bumblebee, "laptop"); !errors.Is(err, coordinator.ErrUnauthenticated) {
+		t.Errorf("deregister authenticated before rotation: %v", err)
 	}
 	if _, err := e.c.AuthenticateRunner(e.ctx, auth.HashRunnerKey(res.Key), e.hostToken(alice, time.Hour)); err != nil {
 		t.Errorf("the new key: %v", err)
@@ -695,4 +698,32 @@ func gauge(t *testing.T, e *env, name, labels string) float64 {
 	}
 	t.Fatalf("no sample %s{%s}", name, labels)
 	return 0
+}
+
+func TestPendingOfferRequiresCurrentHostAccess(t *testing.T) {
+	for _, action := range []string{"reconnect", "accept"} {
+		t.Run(action, func(t *testing.T) {
+			e := newEnv(t)
+			r := e.ready(e.register(alice, registration(bumblebee, laptopA)))
+			task := e.offer(bumblebee, "pending")
+			if task.State != v1alpha1.TaskOffered {
+				t.Fatalf("expected pending offer, got %+v", task)
+			}
+			e.access.deny(alice, "membership revoked")
+			if action == "reconnect" {
+				e.connect(r)
+				if got := offers(drain(r.conn)); len(got) != 0 {
+					t.Fatalf("replayed offers after membership ended: %v", got)
+				}
+			} else {
+				_, err := e.c.Answer(e.ctx, r.ref, runnerapi.Answer{Task: task.Handle, Accept: true})
+				if !errors.Is(err, coordinator.ErrForbidden) {
+					t.Fatalf("accept after membership ended: %v", err)
+				}
+			}
+			if got := e.task(bumblebee, task.Handle); got.State != v1alpha1.TaskQueued || got.Placements != 0 {
+				t.Errorf("after membership ended: %+v", got)
+			}
+		})
+	}
 }

@@ -33,6 +33,7 @@ const (
 
 // RunnerRef is an authenticated runner.
 type RunnerRef struct {
+	keyHash      string
 	Organization string
 	Namespace    string
 	Name         string
@@ -183,7 +184,7 @@ func validateRegistration(req runnerapi.RegisterRequest) error {
 func (c *Coordinator) member(ctx context.Context, op string, caller auth.Caller, namespace string) error {
 	ok, reason, err := c.access.Review(ctx, caller, namespace)
 	if err != nil {
-		return fmt.Errorf("%w: checking membership: %w", ErrUnavailable, err)
+		return fmt.Errorf("checking membership: %w", err)
 	}
 	if !ok {
 		return c.refuse(op, "not_member", caller, "%s", reason)
@@ -216,8 +217,11 @@ func (c *Coordinator) DeregisterRunner(ctx context.Context, ref RunnerRef, organ
 		return err
 	}
 	defer c.mu.Unlock()
-	r, err := c.runnerNamed(organization, name)
-	if err != nil || r.obj.Namespace != ref.Namespace || r.obj.Name != ref.Name {
+	r, err := c.runnerOf(ref)
+	if err != nil {
+		return err
+	}
+	if ref.Organization != organization || ref.Name != name {
 		return c.refuse(OpDeregisterRunner, "not_its_runner", ref.caller(), "a runner's key deregisters only that runner")
 	}
 	return c.deregister(ctx, r, ref.caller())
@@ -289,8 +293,9 @@ func (c *Coordinator) AuthenticateRunner(ctx context.Context, keyHash string, ho
 	if host.Username != r.obj.Spec.Host {
 		return RunnerRef{}, fmt.Errorf("%w: the host token is %s's, but runner %s's host is %s", ErrForbidden, host.Username, r.obj.Name, r.obj.Spec.Host)
 	}
+	r.lastSeen = c.clock.Now()
 	c.keepHost(ctx, r, host)
-	return RunnerRef{Organization: c.organization(k.namespace), Namespace: k.namespace, Name: k.name, Host: r.obj.Spec.Host}, nil
+	return RunnerRef{keyHash: keyHash, Organization: c.organization(k.namespace), Namespace: k.namespace, Name: k.name, Host: r.obj.Spec.Host}, nil
 }
 
 func (c *Coordinator) keepHost(ctx context.Context, r *runner, host auth.HostToken) {
@@ -308,8 +313,8 @@ func (c *Coordinator) keepHost(ctx context.Context, r *runner, host auth.HostTok
 
 func (c *Coordinator) runnerOf(ref RunnerRef) (*runner, error) {
 	r := c.runners[key{ref.Namespace, ref.Name}]
-	if r == nil {
-		return nil, fmt.Errorf("%w: runner %s is deregistered", ErrUnauthenticated, ref.Name)
+	if r == nil || r.obj.Spec.KeyHash != ref.keyHash {
+		return nil, fmt.Errorf("%w: runner %s no longer has this key", ErrUnauthenticated, ref.Name)
 	}
 	return r, nil
 }
@@ -341,7 +346,11 @@ func (c *Coordinator) Connect(ctx context.Context, ref RunnerRef) (*Conn, error)
 		}
 		switch p := t.obj.Status.Phase; {
 		case p == v1alpha1.TaskOffered:
-			conn.send(offerMessage(t.obj))
+			if c.checkHost(ctx, r, c.clock.Now()) {
+				conn.send(offerMessage(t.obj))
+			} else if c.requeue(ctx, t, nil) == nil {
+				c.m.Offers.WithLabelValues(ref.Organization, metrics.OfferWithdrawn).Inc()
+			}
 		case (p == v1alpha1.TaskStarted || p == v1alpha1.TaskRunning) && t.obj.Status.CancelRequestedAt != nil:
 			conn.send(runnerapi.Message{Type: runnerapi.MessageCancel, Task: t.obj.Name, Reason: cancelReason(t.obj)})
 		}
@@ -463,6 +472,9 @@ func (c *Coordinator) ListRunners(ctx context.Context, caller auth.Caller, organ
 		return RunnerList{}, err
 	}
 	defer c.mu.Unlock()
+	if organization == "" && caller.Kind == auth.KindPrincipal {
+		organization = caller.Organization
+	}
 	org, ok := c.cfg.OrganizationNamed(organization)
 	if !ok {
 		return RunnerList{}, fmt.Errorf("%w: no organization %q", ErrNotFound, organization)
@@ -490,6 +502,10 @@ func (c *Coordinator) ListRunners(ctx context.Context, caller auth.Caller, organ
 		}
 		if ls := r.obj.Status.LastSeen; ls != nil {
 			t := ls.UTC()
+			v.LastSeen = &t
+		}
+		if !r.lastSeen.IsZero() && (v.LastSeen == nil || r.lastSeen.After(*v.LastSeen)) {
+			t := r.lastSeen.UTC()
 			v.LastSeen = &t
 		}
 		list.Runners = append(list.Runners, v)

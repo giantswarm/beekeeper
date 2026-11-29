@@ -5,7 +5,7 @@ defaults below. Beekeeper refuses to start with a file that is invalid or
 has a field it doesn't know, and says which.
 
 ```yaml
-installation: gazelle                 # required: the installation runners register on
+installation: example                 # required: the installation runners register on
 listen:
   api: ":8080"                        # the runner API, the MCP endpoint, /healthz and /readyz
   metrics: ":9090"                    # Prometheus metrics at /metrics
@@ -71,9 +71,10 @@ See [the runner API](runner-api.md) for how runners authenticate, and
 Discovery and the JWKS share one HTTP client, which trusts the system's
 roots and `caFile`. No issuer address is filtered: a private or loopback
 issuer, such as a lab Dex with its own CA, works like any other. Beekeeper
-discovers the issuer at start and, until that succeeds, on every request:
+discovers the issuer at startup.
 
 - an issuer that doesn't answer (a refused connection, a timeout, a 5xx) is
-  answered `503` with `Retry-After`;
+  answered `503` with `Retry-After`. The next request retries discovery.
 - one that answers wrongly (an untrusted certificate, a 4xx, a different
-  issuer) is a configuration error: it is logged, and the request refused.
+  issuer) returns `403`. Beekeeper remembers a discovery configuration error
+  until it restarts.
