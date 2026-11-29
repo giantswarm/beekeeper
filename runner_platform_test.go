@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"encoding/pem"
 	"fmt"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -75,9 +76,21 @@ func TestPlatformExecutorFactory(t *testing.T) {
 		}
 		return
 	}
-	for _, access := range []executor.GitAccess{executor.GitNone, executor.GitWrite} {
-		t.Run(string(access), func(t *testing.T) {
-			platformFactoryOffer(t, configEnv, access)
+	// Under none, workspace is the workspaceManager setting: omitted, an
+	// endpoint that refuses every connection, or a literal YAML value. Under
+	// write the fixture configures its own workspace-manager.
+	for _, tc := range []struct {
+		name      string
+		access    executor.GitAccess
+		workspace string
+	}{
+		{"none-omitted", executor.GitNone, ""},
+		{"none-unavailable", executor.GitNone, "unavailable"},
+		{"none-invalid", executor.GitNone, "{unknownSetting: true}"},
+		{"write", executor.GitWrite, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			platformFactoryOffer(t, configEnv, tc.access, tc.workspace)
 		})
 	}
 }
@@ -115,9 +128,29 @@ executorConfig:
 	}
 }
 
+func TestPlatformExecutorFactoryRequiresWorkspaceManagerForWrite(t *testing.T) {
+	for _, tc := range []struct{ name, settings, want string }{
+		{"omitted", "", "workspace-manager settings are required"},
+		{"unknown field", `, "workspaceManager": {"typo": true}`, "unknown field"},
+		{"invalid URL", `, "workspaceManager": {"url": "http://workspace-manager.invalid"}`, "HTTPS"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := runner.Config{
+				Git:            runner.Git{Access: executor.GitWrite},
+				ExecutorConfig: json.RawMessage(fmt.Sprintf(`{"stateDir": %q%s}`, t.TempDir(), tc.settings)),
+			}
+			if _, err := executorFactories["platform"](cfg); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Fatalf("factory error = %v, want %q", err, tc.want)
+			}
+		})
+	}
+}
+
 // The first runner receives the only offer. After SIGTERM a fresh runner
 // reads the same state directory and reports the original turn's outcome.
-func platformFactoryOffer(t *testing.T, configEnv string, access executor.GitAccess) {
+// No runner contacts workspace-manager at startup or on recovery. Under none
+// nothing ever does; under write the first turn requests the only grant.
+func platformFactoryOffer(t *testing.T, configEnv string, access executor.GitAccess, workspace string) {
 	t.Helper()
 	dir := t.TempDir()
 	write := func(name string, contents []byte) string {
@@ -133,7 +166,7 @@ func platformFactoryOffer(t *testing.T, configEnv string, access executor.GitAcc
 	if granted {
 		answered = `"workspace":"org-example/source",`
 	}
-	var authorizations atomic.Int32
+	var authorizations, workspaceRequests atomic.Int32
 	starts := make(chan map[string]any, 4)
 	mux := http.NewServeMux()
 	for tool, handler := range map[string]server.ToolHandlerFunc{
@@ -156,6 +189,9 @@ func platformFactoryOffer(t *testing.T, configEnv string, access executor.GitAcc
 	t.Cleanup(edge.Stop)
 	srv := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		service := r.URL.Path[1:]
+		if service == "authorize_workspace" {
+			workspaceRequests.Add(1)
+		}
 		var handler http.Handler = mux
 		if r.ProtoMajor == 2 && r.Header.Get("Content-Type") == "application/grpc" {
 			service, handler = "a2a", edge
@@ -170,6 +206,31 @@ func platformFactoryOffer(t *testing.T, configEnv string, access executor.GitAcc
 	srv.StartTLS()
 	t.Cleanup(srv.Close)
 	write("ca.pem", pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: srv.Certificate().Raw}))
+	wantLogs := 0
+	if !granted && workspace != "" {
+		wantLogs = 1
+	}
+	profileWorkspace := ""
+	if granted {
+		workspace = fmt.Sprintf("{url: %q, tokenFile: %q}", srv.URL+"/authorize_workspace", write("workspace.token", []byte("fixture-authorize_workspace")))
+		profileWorkspace = ", workspace: source"
+	} else if workspace == "unavailable" {
+		// Refuse every connection and count dial attempts, including ones
+		// that a client might ignore before issuing a tool call.
+		unavailable := httptest.NewUnstartedServer(nil)
+		unavailable.Config.ConnState = func(c net.Conn, state http.ConnState) {
+			if state == http.StateNew {
+				workspaceRequests.Add(1)
+				_ = c.Close()
+			}
+		}
+		unavailable.StartTLS()
+		t.Cleanup(unavailable.Close)
+		workspace = fmt.Sprintf("{url: %q, tokenFile: %q}", unavailable.URL, write("workspace.token", []byte("fixture-unavailable")))
+	}
+	if workspace != "" {
+		workspace = "  workspaceManager: " + workspace + "\n"
+	}
 	var streams, answers atomic.Int32
 	outcomes := make(chan runnerapi.SessionReport, 1)
 	coord := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -178,6 +239,10 @@ func platformFactoryOffer(t *testing.T, configEnv string, access executor.GitAcc
 			w.Header().Set("Content-Type", runnerapi.StreamContentType)
 			_, _ = fmt.Fprintln(w, `{"type":"hello","runner":"test","heartbeatInterval":"1s","lease":"3s"}`)
 			if streams.Add(1) == 1 {
+				// The runner connects once its executor factory returned.
+				if got := workspaceRequests.Load(); got != 0 {
+					t.Errorf("factory sent %d requests to workspace-manager before the first offer", got)
+				}
 				offer := runnerapi.Offer{Task: "task", Harness: "codex", Subscription: "work", Provider: "openai"}
 				_ = json.NewEncoder(w).Encode(runnerapi.Message{Type: runnerapi.MessageOffer, Offer: &offer})
 			}
@@ -212,15 +277,14 @@ executorConfig:
   organization: example
   stateDir: %q
   profiles:
-    - {harness: codex, subscription: work, provider: openai, agent: builder, workspace: source}
+    - {harness: codex, subscription: work, provider: openai, agent: builder%s}
   agentManager: {url: %q, tokenFile: %q}
-  workspaceManager: {url: %q, tokenFile: %q}
-  a2a: {url: %q, tokenFile: %q}
+%s  a2a: {url: %q, tokenFile: %q}
 `,
-		coord.URL, access, filepath.Join(dir, "state"), srv.URL+"/start_session", write("agent.token", []byte("fixture-start_session")),
-		srv.URL+"/authorize_workspace", write("workspace.token", []byte("fixture-authorize_workspace")),
-		srv.URL, write("a2a.token", []byte("fixture-a2a"))))
+		coord.URL, access, filepath.Join(dir, "state"), profileWorkspace, srv.URL+"/start_session", write("agent.token", []byte("fixture-start_session")),
+		workspace, srv.URL, write("a2a.token", []byte("fixture-a2a"))))
 	for attempt := range 2 {
+		requests := workspaceRequests.Load()
 		stop := startPlatformRunner(t, configEnv, path)
 		select {
 		case <-turn.subscribed:
@@ -238,7 +302,15 @@ executorConfig:
 				t.Fatal("restarted runner did not deliver the outcome")
 			}
 		}
-		stop()
+		if got := strings.Count(stop(), "ignoring workspaceManager"); got != wantLogs {
+			t.Errorf("runner %d logged ignored settings %d times, want %d", attempt, got, wantLogs)
+		}
+		if got := workspaceRequests.Load() - requests; attempt == 1 && got != 0 {
+			t.Errorf("restarted runner sent %d requests to workspace-manager", got)
+		}
+	}
+	if !granted && workspaceRequests.Load() != 0 {
+		t.Fatal("runner contacted workspace-manager under git access none")
 	}
 	if streams.Load() != 2 || answers.Load() != 1 || len(starts) != 1 {
 		t.Fatalf("streams %d, answers %d, starts %d", streams.Load(), answers.Load(), len(starts))
@@ -251,7 +323,9 @@ executorConfig:
 	}
 }
 
-func startPlatformRunner(t *testing.T, configEnv, path string) func() {
+// startPlatformRunner runs the runner command in a child process. Its stop
+// function sends SIGTERM, expects a clean exit and returns the output.
+func startPlatformRunner(t *testing.T, configEnv, path string) func() string {
 	t.Helper()
 	binary, err := os.Executable()
 	if err != nil {
@@ -266,13 +340,14 @@ func startPlatformRunner(t *testing.T, configEnv, path string) func() {
 		cancel()
 		t.Fatal(err)
 	}
-	stop := sync.OnceFunc(func() {
+	stop := sync.OnceValue(func() string {
 		defer cancel()
 		_ = cmd.Process.Signal(syscall.SIGTERM)
 		if err := cmd.Wait(); err != nil {
 			t.Errorf("platform runner: %v\n%s", err, &output)
 		}
+		return output.String()
 	})
-	t.Cleanup(stop)
+	t.Cleanup(func() { stop() })
 	return stop
 }

@@ -39,7 +39,8 @@ type Config struct {
 	// StateDir is private and exclusive to one runner and caller identity.
 	StateDir string
 	Profiles []Profile
-	// Supply initialized clients for the same caller. The caller's transport
+	// Supply clients for the same caller. WorkspaceManager is required only
+	// for write and can connect on its first tool call. The caller's transport
 	// owns its per-service credentials, refresh and address policy.
 	AgentManager, WorkspaceManager ToolCaller
 	A2A                            pb.A2AServiceClient
@@ -69,18 +70,24 @@ var _ executor.Executor = (*Executor)(nil)
 var _ executor.Resumer = (*Executor)(nil)
 
 func New(cfg Config) (*Executor, error) {
-	if cfg.Organization == "" || cfg.StateDir == "" || cfg.AgentManager == nil || cfg.WorkspaceManager == nil || cfg.A2A == nil || len(cfg.Profiles) == 0 {
-		return nil, errors.New("platform executor requires an organization, state directory, managers, A2A client and profiles")
+	if cfg.Organization == "" || cfg.StateDir == "" || cfg.AgentManager == nil || cfg.A2A == nil || len(cfg.Profiles) == 0 {
+		return nil, errors.New("platform executor requires an organization, state directory, agent-manager, A2A client and profiles")
 	}
 	access, err := ParseGitAccess(string(cfg.GitAccess))
 	if err != nil {
 		return nil, err
 	}
 	cfg.GitAccess = access
+	if access == executor.GitWrite && cfg.WorkspaceManager == nil {
+		return nil, errors.New("git access write requires a workspace-manager")
+	}
 	e := &Executor{config: cfg, profiles: make(map[[3]string]Profile), active: make(map[string]*live)}
 	for _, p := range cfg.Profiles {
 		key := [3]string{p.Harness, p.Subscription, p.Provider}
-		if p.Agent == "" || p.Workspace == "" || p.Harness == "" || p.Subscription == "" || p.Provider == "" {
+		if access == executor.GitWrite && p.Workspace == "" {
+			return nil, errors.New("git access write requires a workspace for each profile")
+		}
+		if p.Agent == "" || p.Harness == "" || p.Subscription == "" || p.Provider == "" {
 			return nil, errors.New("incomplete platform profile")
 		}
 		if _, exists := e.profiles[key]; exists {

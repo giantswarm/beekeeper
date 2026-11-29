@@ -45,8 +45,11 @@ func (e *Executor) load(task string) (record, error) {
 	if err := json.Unmarshal(data, &r); err != nil {
 		return r, fmt.Errorf("read platform session record: %w", err)
 	}
-	if r.Task != task || r.Organization != e.config.Organization || r.RequestID == "" || r.Agent == "" || r.Workspace == "" {
+	if r.Task != task || r.Organization != e.config.Organization || r.RequestID == "" || r.Agent == "" {
 		return r, errors.New("invalid platform session record")
+	}
+	if r.Turn == nil && e.config.GitAccess.Authenticated() && r.Workspace == "" {
+		return r, errors.New("missing workspace for pending platform start with git access write")
 	}
 	if r.Turn == nil && r.Message == "" || r.Turn != nil && (r.Turn.ID == "" || r.Turn.Tenant == "" || r.Turn.Session == "" || r.Turn.Context == "") {
 		return r, errors.New("incomplete platform session record")

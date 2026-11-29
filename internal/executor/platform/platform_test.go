@@ -428,6 +428,10 @@ func TestResumeWorkingTurn(t *testing.T) {
 
 func TestResumeSettledTurn(t *testing.T) {
 	l := newLab(t)
+	// Under none a turn has no workspace and its record names none.
+	l.cfg.GitAccess = executor.GitNone
+	l.cfg.WorkspaceManager = nil
+	l.cfg.Profiles[0].Workspace = ""
 	detachFromTurn(t, l)
 	l.edge.finish(failed, "failed while disconnected")
 	restarted := makeExecutor(t, l.cfg)

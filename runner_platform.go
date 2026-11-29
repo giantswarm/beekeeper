@@ -3,12 +3,16 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"path/filepath"
+	"sync"
 	"time"
 
 	pb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
@@ -53,6 +57,8 @@ func (s hostService) endpoint() (*url.URL, error) {
 }
 
 func (s hostService) manager(ctx context.Context) (*client.Client, error) {
+	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
+	defer cancel()
 	u, err := s.endpoint()
 	if err != nil {
 		return nil, err
@@ -78,6 +84,49 @@ func (s hostService) manager(ctx context.Context) (*client.Client, error) {
 	return c, nil
 }
 
+// Concurrent first grants share one session. A failed handshake leaves the
+// next turn free to try again with the host's current credential.
+type lazyWorkspaceManager struct {
+	service hostService
+	mu      sync.Mutex
+	client  *client.Client
+	closed  bool
+}
+
+func (m *lazyWorkspaceManager) connect(ctx context.Context) (*client.Client, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.closed {
+		return nil, net.ErrClosed
+	}
+	if m.client == nil {
+		c, err := m.service.manager(ctx)
+		if err != nil {
+			return nil, fmt.Errorf("workspace-manager: %w", err)
+		}
+		m.client = c
+	}
+	return m.client, nil
+}
+
+func (m *lazyWorkspaceManager) CallTool(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	c, err := m.connect(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return c.CallTool(ctx, req)
+}
+
+func (m *lazyWorkspaceManager) Close() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.closed = true
+	if m.client == nil {
+		return nil
+	}
+	return m.client.Close()
+}
+
 type platformHost struct {
 	*platform.Executor
 	clients []io.Closer
@@ -93,9 +142,10 @@ func (h *platformHost) Close() error {
 
 func newPlatformExecutor(cfg runner.Config) (_ executor.Executor, err error) {
 	var settings struct {
-		Organization, StateDir              string
-		Profiles                            []platform.Profile
-		AgentManager, WorkspaceManager, A2A hostService
+		Organization, StateDir string
+		Profiles               []platform.Profile
+		AgentManager, A2A      hostService
+		WorkspaceManager       json.RawMessage
 	}
 	if err := decodeExecutorConfig(cfg, &settings); err != nil {
 		return nil, err
@@ -104,8 +154,31 @@ func newPlatformExecutor(cfg runner.Config) (_ executor.Executor, err error) {
 		return nil, errors.New("platform stateDir must be an absolute path")
 	}
 	// Refuse an unsupported git access before dialing any service.
-	if _, err := platform.ParseGitAccess(string(cfg.Git.Access)); err != nil {
+	access, err := platform.ParseGitAccess(string(cfg.Git.Access))
+	if err != nil {
 		return nil, err
+	}
+	pc := platform.Config{
+		Organization: settings.Organization, StateDir: settings.StateDir, Profiles: settings.Profiles,
+		ResolveContext: cfg.ResolveContext, GitAccess: access,
+	}
+	host := &platformHost{}
+	if access == executor.GitWrite {
+		if len(settings.WorkspaceManager) == 0 {
+			return nil, errors.New("workspace-manager settings are required for git access write")
+		}
+		var service hostService
+		if err := decodeStrict(settings.WorkspaceManager, &service); err != nil {
+			return nil, fmt.Errorf("workspace-manager: %w", err)
+		}
+		if _, err := service.endpoint(); err != nil {
+			return nil, fmt.Errorf("workspace-manager: %w", err)
+		}
+		workspace := &lazyWorkspaceManager{service: service}
+		pc.WorkspaceManager = workspace
+		host.clients = append(host.clients, workspace)
+	} else if len(settings.WorkspaceManager) > 0 {
+		slog.Info("ignoring workspaceManager settings under git access none")
 	}
 	edge, err := settings.A2A.endpoint()
 	if err != nil {
@@ -120,29 +193,20 @@ func newPlatformExecutor(cfg runner.Config) (_ executor.Executor, err error) {
 	if err != nil {
 		return nil, err
 	}
-	host := &platformHost{clients: []io.Closer{conn}}
+	host.clients = append(host.clients, conn)
 	defer func() {
 		if err != nil {
 			_ = host.Close()
 		}
 	}()
-	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
-	defer cancel()
-	agent, err := settings.AgentManager.manager(ctx)
+	agent, err := settings.AgentManager.manager(context.Background())
 	if err != nil {
 		return nil, fmt.Errorf("agent-manager: %w", err)
 	}
 	host.clients = append(host.clients, agent)
-	workspace, err := settings.WorkspaceManager.manager(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("workspace-manager: %w", err)
-	}
-	host.clients = append(host.clients, workspace)
-	host.Executor, err = platform.New(platform.Config{
-		Organization: settings.Organization, StateDir: settings.StateDir, Profiles: settings.Profiles,
-		AgentManager: agent, WorkspaceManager: workspace, A2A: pb.NewA2AServiceClient(conn),
-		ResolveContext: cfg.ResolveContext, GitAccess: cfg.Git.Access,
-	})
+	pc.AgentManager = agent
+	pc.A2A = pb.NewA2AServiceClient(conn)
+	host.Executor, err = platform.New(pc)
 	if err != nil {
 		return nil, err
 	}

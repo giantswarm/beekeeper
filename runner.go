@@ -34,7 +34,11 @@ func decodeExecutorConfig(cfg runner.Config, out any) error {
 	if len(cfg.ExecutorConfig) == 0 {
 		return errors.New("executorConfig is required")
 	}
-	decoder := json.NewDecoder(bytes.NewReader(cfg.ExecutorConfig))
+	return decodeStrict(cfg.ExecutorConfig, out)
+}
+
+func decodeStrict(data json.RawMessage, out any) error {
+	decoder := json.NewDecoder(bytes.NewReader(data))
 	decoder.DisallowUnknownFields()
 	return decoder.Decode(out)
 }

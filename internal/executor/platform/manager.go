@@ -15,7 +15,7 @@ import (
 	"github.com/giantswarm/beekeeper/pkg/runnerapi"
 )
 
-// ToolCaller is an initialized MCP connection to one configured manager.
+// ToolCaller calls tools on one configured MCP manager.
 // Its transport supplies the caller's credentials for that manager's audience.
 type ToolCaller interface {
 	CallTool(context.Context, mcp.CallToolRequest) (*mcp.CallToolResult, error)

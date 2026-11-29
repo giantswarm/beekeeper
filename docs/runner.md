@@ -40,13 +40,9 @@ executorConfig:
       subscription: codex-work
       provider: openai
       agent: builder
-      workspace: source
   agentManager:
     url: https://agent-manager.example.org/mcp
     tokenFile: /run/beekeeper/agent-manager.token
-  workspaceManager:
-    url: https://workspace-manager.example.org/mcp
-    tokenFile: /run/beekeeper/workspace-manager.token
   a2a:
     url: https://a2a.example.org:443
     tokenFile: /run/beekeeper/a2a.token
@@ -77,15 +73,25 @@ git:
 The local executor enforces the level in its host proxy. See
 [what a session can access](local-executor.md#what-a-session-can-access).
 
-The platform executor decides the session's workspace. Under `none` it asks
-the workspace-manager for no grant, leaves the profile's workspace unused and
-starts each session with agent-manager's `noWorkspace`, so the session has no
-workspace and no repository. Under `write` it authorizes the profile's
-workspace and passes the grant to `start_session`. It refuses `read` at
-startup: a workspace grant cannot be narrowed to read-only, so the session
-would get whatever the grant allows. Whether cluster egress injects a git
-credential into a session on a granted workspace is open: check it before
-setting `write` for a platform runner.
+Under `none`, the platform executor starts each session with agent-manager's
+`noWorkspace`, so the session has no workspace or repository. You can omit
+`executorConfig.workspaceManager` and each profile's `workspace`, as in the
+example above. If you supply workspace-manager settings, the runner logs once
+that it is ignoring them. It never connects to workspace-manager in this mode.
+
+Under `write`, set each profile's `workspace` and configure
+`executorConfig.workspaceManager.url` and `tokenFile`. The runner connects on
+the first turn that needs a grant. It calls `authorize_workspace` for the
+profile's workspace and passes the grant to `start_session`.
+
+The Agent Platform's workspace-manager accepts callers only through muster.
+The executor calls workspace-manager directly, so `write` requires an endpoint
+that accepts the runner host's credentials. Support for the platform's muster
+authentication path is open. Before enabling `write`, also check whether
+cluster egress injects a git credential into sessions on the granted workspace.
+
+The platform executor refuses `read` at startup because a workspace grant
+cannot be narrowed to read-only.
 
 ## Publish host observations
 
