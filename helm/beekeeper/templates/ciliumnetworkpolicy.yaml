@@ -1,0 +1,89 @@
+{{- $policy := .Values.networkPolicy }}
+{{- if $policy.enabled }}
+{{- $issuer := urlParse .Values.config.oidc.issuerURL }}
+{{- $host := $issuer.hostname | lower | trimSuffix "." }}
+{{- if or (not (regexMatch "^[a-z0-9]([a-z0-9-]*[a-z0-9])?([.][a-z0-9]([a-z0-9-]*[a-z0-9])?)*$" $host)) (regexMatch "^[0-9.]+$" $host) }}
+{{- fail "config.oidc.issuerURL must contain a DNS hostname when networkPolicy.enabled is true" }}
+{{- end }}
+{{- $issuerPort := regexFind ":[0-9]+$" $issuer.host | trimPrefix ":" | default "443" | int }}
+{{- if or (lt $issuerPort 1) (gt $issuerPort 65535) }}
+{{- fail "config.oidc.issuerURL port must be between 1 and 65535" }}
+{{- end }}
+apiVersion: cilium.io/v2
+kind: CiliumNetworkPolicy
+metadata:
+  name: {{ include "beekeeper.name" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "beekeeper.labels" . | nindent 4 }}
+spec:
+  endpointSelector:
+    matchLabels:
+      {{- include "beekeeper.selectorLabels" . | nindent 6 }}
+  ingress:
+  - fromEndpoints:
+    - {{- include "beekeeper.ciliumPeer" $policy.muster | nindent 6 }}
+    toPorts:
+    - ports:
+      - port: {{ .Values.service.port | quote }}
+        protocol: TCP
+      rules:
+        http:
+        - path: "/mcp"
+  - fromEndpoints:
+    - {{- include "beekeeper.ciliumPeer" $policy.gateway | nindent 6 }}
+    toPorts:
+    - ports:
+      - port: {{ .Values.service.port | quote }}
+        protocol: TCP
+      rules:
+        http:
+        - method: GET
+          path: "/runner/v1/stream"
+        - method: POST
+          path: "/runner/v1/(register|deregister|answer|status|session|usage)"
+  - fromEntities: [host]
+    toPorts:
+    - ports:
+      - port: {{ .Values.service.port | quote }}
+        protocol: TCP
+      rules:
+        http:
+        - method: GET
+          path: "/(healthz|readyz)"
+  egress:
+  - toEndpoints:
+    - {{- include "beekeeper.ciliumPeer" $policy.dns | nindent 6 }}
+    toPorts:
+    - ports:
+      - port: {{ $policy.dns.port | quote }}
+        protocol: UDP
+      - port: {{ $policy.dns.port | quote }}
+        protocol: TCP
+      rules:
+        dns:
+        - matchName: {{ $host | quote }}
+        {{- range list $policy.agentManager $policy.kagent }}
+        - matchName: {{ printf "%s.%s.svc.%s" .serviceName .namespace $policy.dns.clusterDomain | quote }}
+        {{- end }}
+  {{- if $policy.dexBackend.enabled }}
+  - toEndpoints:
+    - {{- include "beekeeper.ciliumPeer" $policy.dexBackend | nindent 6 }}
+    toPorts:
+    - ports:
+      - port: {{ $policy.dexBackend.port | quote }}
+        protocol: TCP
+  {{- else }}
+  - toFQDNs:
+    - matchName: {{ $host | quote }}
+    toPorts:
+    - ports:
+      - port: {{ $issuerPort | quote }}
+        protocol: TCP
+  {{- end }}
+  - toEntities: [kube-apiserver]
+    toPorts:
+    - ports:
+      - port: {{ $policy.kubeAPIPort | quote }}
+        protocol: TCP
+{{- end }}

@@ -27,3 +27,25 @@ app.kubernetes.io/version: {{ .Chart.AppVersion | quote }}
 app.kubernetes.io/managed-by: {{ .Release.Service }}
 application.giantswarm.io/team: {{ index .Chart.Annotations "io.giantswarm.application.team" | quote }}
 {{- end }}
+
+{{/* Native NetworkPolicy peers match both the namespace and the pod labels. */}}
+{{- define "beekeeper.networkPeer" -}}
+namespaceSelector:
+  matchLabels:
+    kubernetes.io/metadata.name: {{ .namespace | quote }}
+podSelector:
+  matchLabels:
+    {{- toYaml .podLabels | nindent 4 }}
+{{- end }}
+
+{{/* Cilium's namespace identity and pod labels belong to the same endpoint. */}}
+{{- define "beekeeper.ciliumPeer" -}}
+matchLabels:
+  {{- range $key, $value := .podLabels }}
+  {{ printf "k8s:%s" $key | quote }}: {{ $value | quote }}
+  {{- end }}
+matchExpressions:
+- key: k8s:io.kubernetes.pod.namespace
+  operator: In
+  values: [{{ .namespace | quote }}]
+{{- end }}

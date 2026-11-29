@@ -45,6 +45,43 @@ For example, from the target version's checkout:
 kubectl apply -f config/crd/
 ```
 
+## Network policies
+
+The chart enables network policies for both coordinator replicas. Install Cilium
+with HTTP and DNS policy enforcement before installing the chart. Use
+`networkPolicy.enabled=false` when the installation supplies equivalent policies.
+
+| Source | Destination | Allowed traffic |
+|---|---|---|
+| muster | Coordinator API | `/mcp` |
+| Installation gateway | Coordinator API | Runner registration, deregistration, stream, answers and reports under `/runner/v1/` |
+| Local kubelet | Coordinator API | `GET /healthz` and `GET /readyz` |
+| Prometheus | Coordinator metrics | TCP on `service.metricsPort` |
+| Coordinator | agent-manager and kagent A2A | Each configured backend's TCP port |
+| Coordinator | Cluster DNS | TCP and UDP lookups for the two Service names and the issuer hostname |
+| Coordinator | Dex | HTTPS to the host and port in `config.oidc.issuerURL` (443 by default) |
+| Coordinator | Kubernetes API | TCP to the API server for the operations in [Permissions](#permissions) |
+
+Set the namespace and pod labels of each peer under `networkPolicy`. Labels
+must match the pods behind the Service. Helm merges label maps, so set a
+default label key to `null` when replacing it with another key. Set egress
+ports to backend ports after Service translation, including `kubeAPIPort`.
+If kagent serves A2A through agentgateway, select that Service and its data-plane
+pods. The [example values](../helm/beekeeper/tests/values/two-organizations.yaml)
+show this configuration.
+
+Route external runner requests through the selected gateway. Terminate TLS
+there and forward HTTP to the ClusterIP Service. Cilium checks the HTTP path
+and the caller on the shared API port. Beekeeper authenticates the request.
+An additional policy allowing TCP on that port would also admit other paths
+from its selected callers.
+
+By default Dex egress uses an exact DNS match. If the issuer resolves to a
+Cilium-managed Service, set `networkPolicy.dexBackend.enabled=true` and
+configure that backend's namespace, pod labels and target port. This replaces
+the DNS-based connection rule and keeps the issuer DNS lookup. Configure
+discovery and JWKS on the same issuer host.
+
 ## Listeners
 
 | Address | Paths |

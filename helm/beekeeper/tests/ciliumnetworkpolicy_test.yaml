@@ -1,0 +1,147 @@
+suite: coordinator CiliumNetworkPolicy
+release:
+  name: coordinator
+  namespace: services
+templates:
+- templates/ciliumnetworkpolicy.yaml
+tests:
+- it: selects only the release and has three ingress and three egress rules by default
+  asserts:
+  - isKind: {of: CiliumNetworkPolicy}
+  - equal: {path: metadata.namespace, value: services}
+  - equal:
+      path: spec.endpointSelector.matchLabels
+      value: {app.kubernetes.io/name: beekeeper, app.kubernetes.io/instance: coordinator}
+  - lengthEqual: {path: spec.ingress, count: 3}
+  - lengthEqual: {path: spec.egress, count: 3}
+- it: admits muster only to MCP
+  asserts:
+  - equal:
+      path: spec.ingress[0]
+      value:
+        fromEndpoints:
+        - matchLabels: {k8s:app.kubernetes.io/name: muster}
+          matchExpressions: [{key: k8s:io.kubernetes.pod.namespace, operator: In, values: [agent-platform]}]
+        toPorts:
+        - ports: [{port: "8080", protocol: TCP}]
+          rules:
+            http: [{path: /mcp}]
+- it: admits the gateway only to the runner stream and the six runner POST endpoints
+  asserts:
+  - equal:
+      path: spec.ingress[1]
+      value:
+        fromEndpoints:
+        - matchLabels: {k8s:app.kubernetes.io/name: envoy, k8s:gateway.envoyproxy.io/owning-gateway-name: giantswarm-default}
+          matchExpressions: [{key: k8s:io.kubernetes.pod.namespace, operator: In, values: [envoy-gateway-system]}]
+        toPorts:
+        - ports: [{port: "8080", protocol: TCP}]
+          rules:
+            http:
+            - {method: GET, path: /runner/v1/stream}
+            - {method: POST, path: /runner/v1/(register|deregister|answer|status|session|usage)}
+- it: admits local node probes only on the two health paths
+  asserts:
+  - equal:
+      path: spec.ingress[2]
+      value:
+        fromEntities: [host]
+        toPorts:
+        - ports: [{port: "8080", protocol: TCP}]
+          rules:
+            http: [{method: GET, path: /(healthz|readyz)}]
+- it: allows only the three required DNS names at cluster DNS over UDP and TCP
+  asserts:
+  - equal:
+      path: spec.egress[0]
+      value:
+        toEndpoints:
+        - matchLabels: {k8s:k8s-app: kube-dns}
+          matchExpressions: [{key: k8s:io.kubernetes.pod.namespace, operator: In, values: [kube-system]}]
+        toPorts:
+        - ports: [{port: "53", protocol: UDP}, {port: "53", protocol: TCP}]
+          rules:
+            dns:
+            - {matchName: dex.example.invalid}
+            - {matchName: agent-manager.agent-platform.svc.cluster.local}
+            - {matchName: kagent-controller.kagent.svc.cluster.local}
+- it: scopes Dex and Kubernetes API egress to their separate identities and ports
+  asserts:
+  - equal:
+      path: spec.egress[1]
+      value:
+        toFQDNs: [{matchName: dex.example.invalid}]
+        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+  - equal:
+      path: spec.egress[2]
+      value:
+        toEntities: [kube-apiserver]
+        toPorts: [{ports: [{port: "6443", protocol: TCP}]}]
+- it: follows the installation's callers and shared API listener
+  values: [values/two-organizations.yaml]
+  asserts:
+  - equal:
+      path: spec.ingress[0].fromEndpoints
+      value:
+      - matchLabels: {k8s:app.kubernetes.io/name: muster, k8s:app.kubernetes.io/instance: shared}
+        matchExpressions: [{key: k8s:io.kubernetes.pod.namespace, operator: In, values: [workflows]}]
+  - equal:
+      path: spec.ingress[1].fromEndpoints
+      value:
+      - matchLabels: {k8s:app.kubernetes.io/name: envoy, k8s:gateway.envoyproxy.io/owning-gateway-name: public-api}
+        matchExpressions: [{key: k8s:io.kubernetes.pod.namespace, operator: In, values: [gateways]}]
+  - equal: {path: 'spec.ingress[0].toPorts[0].ports[0].port', value: "8181"}
+  - equal: {path: 'spec.ingress[1].toPorts[0].ports[0].port', value: "8181"}
+  - equal: {path: 'spec.ingress[2].toPorts[0].ports[0].port', value: "8181"}
+- it: resolves the configured issuer and Services and follows the issuer and API ports
+  values: [values/two-organizations.yaml]
+  asserts:
+  - equal:
+      path: spec.egress[0]
+      value:
+        toEndpoints:
+        - matchLabels: {k8s:k8s-app: coredns}
+          matchExpressions: [{key: k8s:io.kubernetes.pod.namespace, operator: In, values: [resolvers]}]
+        toPorts:
+        - ports: [{port: "1053", protocol: UDP}, {port: "1053", protocol: TCP}]
+          rules:
+            dns:
+            - {matchName: dex.staging.example.org}
+            - {matchName: manager.agents.svc.cluster.example}
+            - {matchName: agentgateway.agents.svc.cluster.example}
+  - equal:
+      path: spec.egress[1]
+      value:
+        toFQDNs: [{matchName: dex.staging.example.org}]
+        toPorts: [{ports: [{port: "8443", protocol: TCP}]}]
+  - equal: {path: 'spec.egress[2].toPorts[0].ports[0].port', value: "443"}
+- it: substitutes the selected in-cluster issuer backend for the external Dex rule
+  set:
+    networkPolicy.dexBackend:
+      enabled: true
+      namespace: identity
+      podLabels: {app.kubernetes.io/name: issuer}
+      port: 9443
+  asserts:
+  - lengthEqual: {path: spec.egress, count: 3}
+  - equal:
+      path: spec.egress[1]
+      value:
+        toEndpoints:
+        - matchLabels: {k8s:app.kubernetes.io/name: issuer}
+          matchExpressions: [{key: k8s:io.kubernetes.pod.namespace, operator: In, values: [identity]}]
+        toPorts: [{ports: [{port: "9443", protocol: TCP}]}]
+- it: rejects a wildcard issuer
+  set: {config.oidc.issuerURL: "https://*.example.org"}
+  asserts:
+  - failedTemplate:
+      errorMessage: config.oidc.issuerURL must contain a DNS hostname when networkPolicy.enabled is true
+- it: rejects an invalid issuer port
+  set: {config.oidc.issuerURL: "https://dex.example.org:65536"}
+  asserts:
+  - failedTemplate:
+      errorMessage: config.oidc.issuerURL port must be between 1 and 65535
+- it: omits the policy when disabled
+  set: {networkPolicy.enabled: false}
+  asserts:
+  - hasDocuments: {count: 0}

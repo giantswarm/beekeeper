@@ -1,0 +1,30 @@
+{{- $policy := .Values.networkPolicy }}
+{{- if $policy.enabled }}
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: {{ include "beekeeper.name" . | quote }}
+  namespace: {{ .Release.Namespace | quote }}
+  labels:
+    {{- include "beekeeper.labels" . | nindent 4 }}
+spec:
+  podSelector:
+    matchLabels:
+      {{- include "beekeeper.selectorLabels" . | nindent 6 }}
+  policyTypes: [Ingress, Egress]
+  # The shared API port has HTTP rules in the companion CiliumNetworkPolicy.
+  ingress:
+  - from:
+    - {{- include "beekeeper.networkPeer" $policy.prometheus | nindent 6 }}
+    ports:
+    - port: {{ .Values.service.metricsPort }}
+      protocol: TCP
+  egress:
+  {{- range list $policy.agentManager $policy.kagent }}
+  - to:
+    - {{- include "beekeeper.networkPeer" . | nindent 6 }}
+    ports:
+    - port: {{ .port }}
+      protocol: TCP
+  {{- end }}
+{{- end }}
