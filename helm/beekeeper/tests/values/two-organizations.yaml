@@ -26,6 +26,7 @@ networkPolicy:
     namespace: gateways
     podLabels:
       gateway.envoyproxy.io/owning-gateway-name: public-api
+      gateway.envoyproxy.io/owning-gateway-namespace: edge-routes
   prometheus:
     namespace: observability
     podLabels: {app.kubernetes.io/name: alloy}

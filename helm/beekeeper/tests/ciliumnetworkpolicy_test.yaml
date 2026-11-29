@@ -32,7 +32,10 @@ tests:
       path: spec.ingress[1]
       value:
         fromEndpoints:
-        - matchLabels: {k8s:app.kubernetes.io/name: envoy, k8s:gateway.envoyproxy.io/owning-gateway-name: giantswarm-default}
+        - matchLabels:
+            k8s:app.kubernetes.io/name: envoy
+            k8s:gateway.envoyproxy.io/owning-gateway-name: giantswarm-default
+            k8s:gateway.envoyproxy.io/owning-gateway-namespace: envoy-gateway-system
           matchExpressions: [{key: k8s:io.kubernetes.pod.namespace, operator: In, values: [envoy-gateway-system]}]
         toPorts:
         - ports: [{port: "8080", protocol: TCP}]
@@ -71,7 +74,9 @@ tests:
       path: spec.egress[1]
       value:
         toFQDNs: [{matchName: dex.example.invalid}]
-        toPorts: [{ports: [{port: "443", protocol: TCP}]}]
+        toPorts:
+        - ports: [{port: "443", protocol: TCP}]
+          serverNames: [dex.example.invalid]
   - equal:
       path: spec.egress[2]
       value:
@@ -88,7 +93,10 @@ tests:
   - equal:
       path: spec.ingress[1].fromEndpoints
       value:
-      - matchLabels: {k8s:app.kubernetes.io/name: envoy, k8s:gateway.envoyproxy.io/owning-gateway-name: public-api}
+      - matchLabels:
+          k8s:app.kubernetes.io/name: envoy
+          k8s:gateway.envoyproxy.io/owning-gateway-name: public-api
+          k8s:gateway.envoyproxy.io/owning-gateway-namespace: edge-routes
         matchExpressions: [{key: k8s:io.kubernetes.pod.namespace, operator: In, values: [gateways]}]
   - equal: {path: 'spec.ingress[0].toPorts[0].ports[0].port', value: "8181"}
   - equal: {path: 'spec.ingress[1].toPorts[0].ports[0].port', value: "8181"}
@@ -113,7 +121,9 @@ tests:
       path: spec.egress[1]
       value:
         toFQDNs: [{matchName: dex.staging.example.org}]
-        toPorts: [{ports: [{port: "8443", protocol: TCP}]}]
+        toPorts:
+        - ports: [{port: "8443", protocol: TCP}]
+          serverNames: [dex.staging.example.org]
   - equal: {path: 'spec.egress[2].toPorts[0].ports[0].port', value: "443"}
 - it: substitutes the selected in-cluster issuer backend for the external Dex rule
   set:

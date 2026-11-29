@@ -80,6 +80,7 @@ spec:
     - ports:
       - port: {{ $issuerPort | quote }}
         protocol: TCP
+      serverNames: [{{ $host | quote }}]
   {{- end }}
   - toEntities: [kube-apiserver]
     toPorts:

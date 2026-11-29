@@ -29,7 +29,7 @@ For the installation prerequisites, example values and upgrade procedure, see
 | service.metricsPort | int | `9090` |  |
 | networkPolicy.enabled | bool | `true` | Install both coordinator policies. Requires Cilium with HTTP and DNS policy support. |
 | networkPolicy.muster | object | `{"namespace":"agent-platform","podLabels":{"app.kubernetes.io/name":"muster"}}` | Caller of the MCP endpoint. |
-| networkPolicy.gateway | object | `{"namespace":"envoy-gateway-system","podLabels":{"app.kubernetes.io/name":"envoy","gateway.envoyproxy.io/owning-gateway-name":"giantswarm-default"}}` | Gateway data-plane pods that forward authenticated runner requests. |
+| networkPolicy.gateway | object | `{"namespace":"envoy-gateway-system","podLabels":{"app.kubernetes.io/name":"envoy","gateway.envoyproxy.io/owning-gateway-name":"giantswarm-default","gateway.envoyproxy.io/owning-gateway-namespace":"envoy-gateway-system"}}` | Gateway data-plane pods that forward authenticated runner requests. |
 | networkPolicy.prometheus | object | `{"namespace":"monitoring","podLabels":{"app.kubernetes.io/name":"prometheus"}}` | Scraper of the coordinator's metrics listener. |
 | networkPolicy.agentManager | object | `{"namespace":"agent-platform","podLabels":{"app.kubernetes.io/name":"agent-manager"},"port":8080,"serviceName":"agent-manager"}` | Service to resolve, backend pods and TCP target port for agent-manager. |
 | networkPolicy.kagent | object | `{"namespace":"kagent","podLabels":{"app.kubernetes.io/component":"controller","app.kubernetes.io/name":"kagent"},"port":8083,"serviceName":"kagent-controller"}` | Service to resolve, backend pods and TCP target port serving kagent A2A. |

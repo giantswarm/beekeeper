@@ -27,8 +27,8 @@ kubectl -n beekeeper get endpointslices -l kubernetes.io/service-name=beekeeper
 
 Both pods run the server. Only the elected, initialized leader answers
 `/readyz` successfully and receives Service traffic. A healthy Deployment
-therefore shows **1/2 ready**. Check the Service's `/readyz` after install or
-upgrade. Avoid waiting for all Deployment replicas (`kubectl rollout status`
+therefore shows **1/2 ready**. Check the Service's EndpointSlices for one ready endpoint after
+install or upgrade. Avoid waiting for all Deployment replicas (`kubectl rollout status`
 or Helm's workload wait). For Flux HelmReleases, set `spec.install.disableWait`
 and `spec.upgrade.disableWait` to `true` when using this chart.
 
@@ -70,13 +70,16 @@ If kagent serves A2A through agentgateway, select that Service and its data-plan
 pods. The [example values](../helm/beekeeper/tests/values/two-organizations.yaml)
 show this configuration.
 
-Route external runner requests through the selected gateway. Terminate TLS
+The gateway selector identifies the proxy namespace and the owning Gateway's
+name and namespace. Route external runner requests through this gateway. Terminate TLS
 there and forward HTTP to the ClusterIP Service. Cilium checks the HTTP path
 and the caller on the shared API port. Beekeeper authenticates the request.
 An additional policy allowing TCP on that port would also admit other paths
-from its selected callers.
+from its selected callers. Cilium's cluster-wide localhost setting determines
+whether local node traffic is exempt. With `allow-localhost=policy`, the chart
+permits the kubelet's two GET probes.
 
-By default Dex egress uses an exact DNS match. If the issuer resolves to a
+By default Dex egress matches the issuer's DNS name and TLS server name. If the issuer resolves to a
 Cilium-managed Service, set `networkPolicy.dexBackend.enabled=true` and
 configure that backend's namespace, pod labels and target port. This replaces
 the DNS-based connection rule and keeps the issuer DNS lookup. Configure

@@ -24,6 +24,7 @@ networkPolicy:  # @schema required: true
     podLabels:  # @schema required: true; skipProperties: true; minProperties: 1; additionalProperties: {type: string}
       app.kubernetes.io/name: envoy
       gateway.envoyproxy.io/owning-gateway-name: giantswarm-default
+      gateway.envoyproxy.io/owning-gateway-namespace: envoy-gateway-system
   # -- Scraper of the coordinator's metrics listener.
   prometheus:  # @schema required: true
     namespace: monitoring  # @schema required: true; minLength: 1
