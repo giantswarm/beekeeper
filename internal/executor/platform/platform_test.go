@@ -10,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -91,7 +92,7 @@ type edge struct {
 	firstMessage  string
 	mu            sync.Mutex
 	state         pb.TaskState
-	reply         string
+	reply         []string
 	changed       chan struct{}
 	subscribed    chan struct{}
 	disconnected  chan struct{}
@@ -104,11 +105,14 @@ type edge struct {
 func (f *edge) snapshot() *pb.Task {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return &pb.Task{Id: turnID, ContextId: sessionID, Status: &pb.TaskStatus{State: f.state, Message: &pb.Message{
-		Parts: []*pb.Part{{Content: &pb.Part_Text{Text: f.reply}}}}}}
+	var parts []*pb.Part
+	for _, fragment := range f.reply {
+		parts = append(parts, &pb.Part{Content: &pb.Part_Text{Text: fragment}})
+	}
+	return &pb.Task{Id: turnID, ContextId: sessionID, Status: &pb.TaskStatus{State: f.state, Message: &pb.Message{Parts: parts}}}
 }
 
-func (f *edge) finish(state pb.TaskState, reply string) {
+func (f *edge) finish(state pb.TaskState, reply ...string) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	f.state, f.reply = state, reply
@@ -270,14 +274,14 @@ func TestTurnLifecycle(t *testing.T) {
 		name  string
 		state pb.TaskState
 		phase api.SessionPhase
-		reply string
+		reply []string
 	}{
-		{"completed", complete, api.SessionSucceeded, `{"summary":"done","commits":["abc"]}`},
-		{"failed", failed, api.SessionFailed, "model unavailable"},
-		{"rejected", pb.TaskState_TASK_STATE_REJECTED, api.SessionFailed, "declined"},
-		{"input", pb.TaskState_TASK_STATE_INPUT_REQUIRED, api.SessionFailed, "need input"},
-		{"auth", pb.TaskState_TASK_STATE_AUTH_REQUIRED, api.SessionFailed, "need authorization"},
-		{"cancel", cancelled, api.SessionCanceled, "operator requested cancellation"},
+		{"completed", complete, api.SessionSucceeded, []string{`{"sum`, `mary":"do`, `ne","commits":["a`, `bc"]}`}},
+		{"failed", failed, api.SessionFailed, []string{"model un", "available"}},
+		{"rejected", pb.TaskState_TASK_STATE_REJECTED, api.SessionFailed, []string{"declined"}},
+		{"input", pb.TaskState_TASK_STATE_INPUT_REQUIRED, api.SessionFailed, []string{"need input"}},
+		{"auth", pb.TaskState_TASK_STATE_AUTH_REQUIRED, api.SessionFailed, []string{"need authorization"}},
+		{"cancel", cancelled, api.SessionCanceled, []string{"operator requested cancellation"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			l := newLab(t)
@@ -300,7 +304,7 @@ func TestTurnLifecycle(t *testing.T) {
 					t.Fatal("missing CancelTask")
 				}
 			} else {
-				l.edge.finish(tc.state, tc.reply)
+				l.edge.finish(tc.state, tc.reply...)
 			}
 			end := receive(t, reports)
 			if end.Phase != tc.phase || end.Transcript != start.Transcript {
@@ -310,7 +314,7 @@ func TestTurnLifecycle(t *testing.T) {
 				if end.Result == nil || end.Result.Summary != "done" || !slices.Equal(end.Result.Commits, []string{"abc"}) {
 					t.Fatalf("result: %+v", end.Result)
 				}
-			} else if !strings.Contains(end.Reason, tc.reply) {
+			} else if !strings.Contains(end.Reason, strings.Join(tc.reply, "")) {
 				t.Errorf("reason: %s", end.Reason)
 			}
 			// Read the exact retained turn after cancellation.
@@ -319,6 +323,41 @@ func TestTurnLifecycle(t *testing.T) {
 				t.Fatalf("transcript unavailable after %s: %v", tc.name, err)
 			}
 		})
+	}
+}
+
+func TestReplyResult(t *testing.T) {
+	const object = `{"summary":"done","commits":["abc"],"findings":["check \"}\""],"questions":["why {?"],"extra":{"summary":"nested"}}`
+	want := api.Result{Summary: "done", Commits: []string{"abc"}, Findings: []string{`check "}"`}, Questions: []string{"why {?"}}
+	for _, tc := range []struct {
+		name, reply string
+		want        api.Result
+	}{
+		{"whole object", object, want},
+		{"json fence", "Finished.\n```json\n" + object + "\n```\n", want},
+		{"plain fence", "Finished.\n```\n" + object + "\n```", want},
+		{"last bare object", "First {\"summary\":\"old\"}. Final result " + object, want},
+		{"no JSON", "  Changes are ready.\n", api.Result{Summary: "  Changes are ready.\n"}},
+		{"malformed JSON", "Result: {\"summary\":}", api.Result{Summary: "Result: {\"summary\":}"}},
+		{"nested object", `{"extra":{"summary":"nested"}}`, api.Result{Summary: `{"extra":{"summary":"nested"}}`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			got := (observation{state: complete, text: tc.reply}).outcome(runnerapi.SessionReport{})
+			if !reflect.DeepEqual(got.Result, &tc.want) {
+				t.Errorf("result = %#v, want %#v", got.Result, tc.want)
+			}
+		})
+	}
+}
+
+func TestRecordedArtifactText(t *testing.T) {
+	task := &pb.Task{Artifacts: []*pb.Artifact{
+		{Parts: []*pb.Part{{Content: &pb.Part_Text{Text: "fir"}}, {Content: &pb.Part_Text{Text: "st"}}}},
+		{},
+		{Parts: []*pb.Part{{Content: &pb.Part_Text{Text: "second"}}}},
+	}}
+	if got := fromTask(task).text; got != "first\nsecond" {
+		t.Errorf("artifact text = %q", got)
 	}
 }
 

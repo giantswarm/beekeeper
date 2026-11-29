@@ -33,13 +33,11 @@ type observation struct {
 }
 
 func partsText(parts []*pb.Part) string {
-	var texts []string
+	var text strings.Builder
 	for _, p := range parts {
-		if text := p.GetText(); text != "" {
-			texts = append(texts, text)
-		}
+		text.WriteString(p.GetText())
 	}
-	return strings.Join(texts, "\n")
+	return text.String()
 }
 
 func fromStatus(s *pb.TaskStatus) observation {
@@ -49,11 +47,13 @@ func fromStatus(s *pb.TaskStatus) observation {
 func fromTask(task *pb.Task) observation {
 	o := fromStatus(task.GetStatus())
 	if o.text == "" {
-		var parts []*pb.Part
+		var texts []string
 		for _, artifact := range task.GetArtifacts() {
-			parts = append(parts, artifact.GetParts()...)
+			if text := partsText(artifact.GetParts()); text != "" {
+				texts = append(texts, text)
+			}
 		}
-		o.text = partsText(parts)
+		o.text = strings.Join(texts, "\n")
 	}
 	return o
 }
@@ -79,11 +79,45 @@ func (o observation) phase() api.SessionPhase {
 	}
 }
 
+// trailingObject finds the opening brace of the final object, ignoring braces
+// in JSON strings. Scanning from the end keeps arbitrary prose out of the JSON
+// and avoids repeatedly decoding overlapping candidates.
+func trailingObject(reply string) string {
+	text := strings.TrimSpace(reply)
+	text = strings.TrimSpace(strings.TrimSuffix(text, "```"))
+	if !strings.HasSuffix(text, "}") {
+		return ""
+	}
+	depth := 0
+	quoted := false
+	for i := len(text) - 1; i >= 0; i-- {
+		switch {
+		case text[i] == '"':
+			end := i
+			for i > 0 && text[i-1] == '\\' {
+				i--
+			}
+			if (end-i)%2 == 0 {
+				quoted = !quoted
+			}
+		case !quoted && text[i] == '}':
+			depth++
+		case !quoted && text[i] == '{':
+			depth--
+			if depth == 0 {
+				return text[i:]
+			}
+		}
+	}
+	return ""
+}
+
 func (o observation) outcome(report runnerapi.SessionReport) runnerapi.SessionReport {
 	report.Phase = o.phase()
 	if report.Phase == api.SessionSucceeded {
 		var result api.Result
-		if json.Unmarshal([]byte(o.text), &result) != nil || result.Summary == "" {
+		object := trailingObject(o.text)
+		if object == "" || json.Unmarshal([]byte(object), &result) != nil || result.Summary == "" {
 			result = api.Result{Summary: o.text}
 		}
 		report.Result = &result
