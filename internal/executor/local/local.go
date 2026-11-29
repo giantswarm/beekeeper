@@ -27,6 +27,8 @@ type Config struct {
 	Profiles  []Profile
 	// GitName and GitEmail are the host's public commit identity.
 	GitName, GitEmail string
+	// GitAccess is the runner's git access. Empty is none.
+	GitAccess executor.GitAccess `json:"-"`
 	// GitTransport carries the host-authenticated request to GitHub.
 	// Nil uses the default HTTPS transport.
 	GitTransport http.RoundTripper `json:"-"`
@@ -38,6 +40,7 @@ type Config struct {
 type Executor struct {
 	dir               string
 	gitName, gitEmail string
+	gitAccess         executor.GitAccess
 	gitTransport      http.RoundTripper
 	resolve           func(context.Context, string) (json.RawMessage, error)
 	profiles          map[[3]string]Profile
@@ -61,6 +64,10 @@ func New(config Config) (*Executor, error) {
 	if !filepath.IsAbs(config.Directory) {
 		return nil, errors.New("session directory must be absolute")
 	}
+	access, err := executor.ParseGitAccess(string(config.GitAccess))
+	if err != nil {
+		return nil, fmt.Errorf("git access: %w", err)
+	}
 	if err := os.MkdirAll(config.Directory, 0700); err != nil {
 		return nil, err
 	}
@@ -73,7 +80,7 @@ func New(config Config) (*Executor, error) {
 	}
 	e := &Executor{
 		dir: config.Directory, gitName: config.GitName, gitEmail: config.GitEmail,
-		gitTransport: config.GitTransport, resolve: config.ResolveContext,
+		gitAccess: access, gitTransport: config.GitTransport, resolve: config.ResolveContext,
 		profiles: make(map[[3]string]Profile), active: make(map[string]*session),
 	}
 	for _, p := range config.Profiles {
@@ -251,7 +258,7 @@ func (e *Executor) run(ctx context.Context, s *session, p Profile, o runnerapi.O
 	defer func() { _ = file.Close() }()
 	j := &journal{task: o.Task, location: location, file: file, report: report}
 	proxyCtx, closeProxy := context.WithCancel(ctx)
-	socket, shutdown, runErr := serveSocket(proxyCtx, sessionProxy{profile: p, repo: o.Repo, gitTransport: e.gitTransport, login: gitLogin, pushed: j.push})
+	socket, shutdown, runErr := serveSocket(proxyCtx, sessionProxy{profile: p, repo: o.Repo, access: e.gitAccess, gitTransport: e.gitTransport, login: gitLogin, pushed: j.push})
 	if runErr != nil {
 		closeProxy()
 		return terminal, runErr
@@ -260,7 +267,7 @@ func (e *Executor) run(ctx context.Context, s *session, p Profile, o runnerapi.O
 	// Finish create even if canceled. The returned ID is then available for
 	// removal, including when the cancel raced Docker's creation of the container.
 	createCtx, done := context.WithTimeout(context.WithoutCancel(ctx), time.Minute)
-	out, runErr := exec.CommandContext(createCtx, "docker", containerArgs(p, o, taskFile, socket, e.gitName, e.gitEmail)...).Output() // #nosec G204 -- trusted profiles, argument vector, fixed executable.
+	out, runErr := exec.CommandContext(createCtx, "docker", containerArgs(p, o, e.gitAccess, taskFile, socket, e.gitName, e.gitEmail)...).Output() // #nosec G204 -- trusted profiles, argument vector, fixed executable.
 	done()
 	if runErr != nil {
 		runErr = fmt.Errorf("create session container: %w", dockerError(runErr))

@@ -24,7 +24,8 @@ or the network: it comes from the configuration.
   groups (`oidc.usernameClaim`, `oidc.groupsClaim` and their prefixes, as
   the kube-apiserver maps them) and whom a SubjectAccessReview allows
   `hostAccess` in the organization's namespace. Registering makes them the
-  runner's **host**: its sessions run and push as them.
+  runner's **host**: its sessions run as them, and push as them where the
+  runner's [git access](runner.md#git-access) allows it.
 - A **runner key** is 32 random bytes in unpadded base64url, shown once at
   registration. Beekeeper stores only its SHA-256 (`spec.keyHash`).
 - The **host token** must verify as a person whose username is the runner's

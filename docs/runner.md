@@ -26,6 +26,25 @@ for this release and is intended for testing placement.
 Use `--executor local` to run sessions on the host's Docker Engine.
 See the [local executor configuration](local-executor.md#host-setup).
 
+## Git access
+
+`git.access` sets the git power the runner lends its sessions. It is `none`
+unless the host sets it. Any value other than `none`, `read` or `write` is a
+configuration error.
+
+```yaml
+git:
+  access: read
+```
+
+- `none`: sessions get no git at all: no checkout, fetch, push or git
+  credential.
+- `read`: sessions fetch with the host's git login and cannot push.
+- `write`: sessions fetch and push with the host's git login.
+
+The local executor enforces the level in its host proxy. See
+[what a session can access](local-executor.md#what-a-session-can-access).
+
 ## Publish host observations
 
 The host publishes a snapshot to `readingsFile` at startup and replaces it

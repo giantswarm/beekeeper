@@ -10,10 +10,18 @@ import (
 	"os/exec"
 	"strconv"
 	"strings"
+
+	"github.com/giantswarm/beekeeper/internal/executor"
+)
+
+const (
+	uploadPack  = "git-upload-pack"
+	receivePack = "git-receive-pack"
 )
 
 // gitLogin reads the host's git login only after the request matched the
-// offered repository and a smart HTTP route. Helpers execute outside the workspace.
+// offered repository, a smart HTTP route and the runner's git access.
+// Helpers execute outside the workspace.
 func gitLogin(ctx context.Context, repo string) (string, string, error) {
 	cmd := exec.CommandContext(ctx, "git", "-c", "credential.useHttpPath=true", "credential", "fill") // #nosec G702 -- fixed command and flags, validated repo is data on stdin.
 	cmd.Dir = "/"                                                                                     // Never discover a checkout's repository-local helper.
@@ -42,6 +50,8 @@ func gitLogin(ctx context.Context, repo string) (string, string, error) {
 type sessionProxy struct {
 	profile Profile
 	repo    string
+	// access refuses every git request under none and receive-pack under read.
+	access executor.GitAccess
 	// Production uses the host's git credential helper and GitHub's HTTPS endpoint.
 	gitTransport http.RoundTripper
 	login        func(context.Context, string) (string, string, error)
@@ -58,13 +68,22 @@ func (p sessionProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	if strings.HasPrefix(path, "/git/") && !p.access.Authenticated() {
+		http.Error(w, "git refused: this runner's git access is "+string(p.access), http.StatusForbidden)
+		return
+	}
 	gitPath := "/git/" + p.repo + ".git"
 	git := p.repo != "" && strings.HasPrefix(path, gitPath+"/")
 	var target string
 	transport := p.profile.Transport
 	if git {
-		if !gitRoute(r, strings.TrimPrefix(path, gitPath)) {
+		service, ok := gitRoute(r, strings.TrimPrefix(path, gitPath))
+		if !ok {
 			http.NotFound(w, r)
+			return
+		}
+		if service == receivePack && !p.access.CanPush() {
+			http.Error(w, "push refused: this runner's git access is "+string(p.access), http.StatusForbidden)
 			return
 		}
 		target = "https://github.com" + strings.TrimPrefix(path, "/git")
@@ -118,7 +137,7 @@ func (p sessionProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	var body io.Reader = resp.Body
 	// The receive-pack status is short pkt-lines. Inspect them in flight,
 	// including reports framed inside sideband 1, without retaining pack data.
-	if git && path == gitPath+"/git-receive-pack" && resp.StatusCode == http.StatusOK {
+	if git && path == gitPath+"/"+receivePack && resp.StatusCode == http.StatusOK {
 		status := &pushStatus{}
 		body = io.TeeReader(resp.Body, status)
 		defer func() {
@@ -140,14 +159,25 @@ func (p sessionProxy) modelRoute(path string) bool {
 	return false
 }
 
-func gitRoute(r *http.Request, suffix string) bool {
+// gitRoute returns the smart HTTP service of an allowed git request.
+func gitRoute(r *http.Request, suffix string) (string, bool) {
+	var service string
 	switch suffix {
 	case "/info/refs":
-		return r.Method == http.MethodGet && (r.URL.RawQuery == "service=git-upload-pack" || r.URL.RawQuery == "service=git-receive-pack")
-	case "/git-upload-pack", "/git-receive-pack":
-		return r.Method == http.MethodPost && r.URL.RawQuery == "" && r.Header.Get("Content-Type") == "application/x-"+suffix[1:]+"-request"
+		var query bool
+		service, query = strings.CutPrefix(r.URL.RawQuery, "service=")
+		if r.Method != http.MethodGet || !query {
+			return "", false
+		}
+	case "/" + uploadPack, "/" + receivePack:
+		service = suffix[1:]
+		if r.Method != http.MethodPost || r.URL.RawQuery != "" || r.Header.Get("Content-Type") != "application/x-"+service+"-request" {
+			return "", false
+		}
+	default:
+		return "", false
 	}
-	return false
+	return service, service == uploadPack || service == receivePack
 }
 
 type flushingWriter struct{ http.ResponseWriter }

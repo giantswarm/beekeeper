@@ -10,6 +10,7 @@ import (
 	"slices"
 	"strings"
 
+	"github.com/giantswarm/beekeeper/internal/executor"
 	"github.com/giantswarm/beekeeper/pkg/runnerapi"
 )
 
@@ -98,7 +99,7 @@ echo beekeeper-harness-ready
 exec "$@" </run/task
 `
 
-func containerArgs(p Profile, offer runnerapi.Offer, prompt, socket, gitName, gitEmail string) []string {
+func containerArgs(p Profile, offer runnerapi.Offer, access executor.GitAccess, prompt, socket, gitName, gitEmail string) []string {
 	args := []string{"create", "--pull=never", "--network=none", "--user=65532:65532", "--read-only",
 		"--cap-drop=ALL", "--security-opt=no-new-privileges", "--pids-limit=512", "--log-driver=none",
 		"--workdir=/workspace", "--entrypoint=/usr/bin/env",
@@ -133,7 +134,12 @@ func containerArgs(p Profile, offer runnerapi.Offer, prompt, socket, gitName, gi
 		args = append(args, "PI_CODING_AGENT_DIR=/home/agent/.omp/agent", "OMP_MODELS="+models)
 		command = []string{omp, "--print", "--mode", "json", "--no-session", "--offline", "--no-extensions", "--no-title", "--approval-mode", "yolo", "--model", "session/" + p.Model}
 	}
-	args = append(args, "/bin/sh", "-c", launch, "beekeeper", offer.Repo, offer.Branch)
+	repo, branch := offer.Repo, offer.Branch
+	if !access.Authenticated() {
+		// Without git access the session gets no checkout and no remote at the host.
+		repo, branch = "", ""
+	}
+	args = append(args, "/bin/sh", "-c", launch, "beekeeper", repo, branch)
 	return append(args, command...)
 }
 

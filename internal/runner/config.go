@@ -13,6 +13,8 @@ import (
 	"strings"
 
 	"sigs.k8s.io/yaml"
+
+	"github.com/giantswarm/beekeeper/internal/executor"
 )
 
 // Config names the coordinator and files owned by this runner's host.
@@ -23,6 +25,13 @@ type Config struct {
 	ReadingsFile   string            `json:"readingsFile"`
 	ExecutorConfig json.RawMessage   `json:"executorConfig,omitempty"`
 	ContextFiles   map[string]string `json:"contextFiles,omitempty"`
+	Git            Git               `json:"git,omitempty"`
+}
+
+// Git bounds the host's git power in this runner's sessions.
+type Git struct {
+	// Access is none (the default), read or write.
+	Access executor.GitAccess `json:"access,omitempty"`
 }
 
 func Load(path string) (Config, error) {
@@ -36,6 +45,9 @@ func Load(path string) (Config, error) {
 	}
 	if err := cfg.validate(); err != nil {
 		return cfg, err
+	}
+	if cfg.Git.Access, err = executor.ParseGitAccess(string(cfg.Git.Access)); err != nil {
+		return cfg, fmt.Errorf("git.access: %w", err)
 	}
 	for _, file := range []*string{&cfg.KeyFile, &cfg.HostTokenFile, &cfg.ReadingsFile} {
 		if !filepath.IsAbs(*file) {

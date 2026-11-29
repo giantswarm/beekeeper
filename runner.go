@@ -47,6 +47,7 @@ func newLocalExecutor(cfg runner.Config) (executor.Executor, error) {
 		return nil, errors.New("at least one local profile is required")
 	}
 	settings.ResolveContext = cfg.ResolveContext
+	settings.GitAccess = cfg.Git.Access
 	return local.New(settings)
 }
 

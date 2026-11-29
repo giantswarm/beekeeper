@@ -12,27 +12,32 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
 
 	api "github.com/giantswarm/beekeeper/api/v1alpha1"
+	"github.com/giantswarm/beekeeper/internal/executor"
 	"github.com/giantswarm/beekeeper/pkg/runnerapi"
 )
 
 const (
-	usageField   = "usage"
-	jsonMedia    = "application/json"
-	fixtureLogin = "fixture"
-	eventType    = "type"
-	outputTokens = "output_tokens"
-	messageField = "message"
-	textField    = "text"
-	indexField   = "index"
-	testSub      = "personal"
-	testProvider = "openai"
-	testRepo     = "example/project"
-	testResult   = `{"summary":"Finished","commits":["abc"],"findings":["one"],"questions":["two"]}`
+	usageField    = "usage"
+	jsonMedia     = "application/json"
+	fixtureUser   = "host"
+	fixtureLogin  = "fixture"
+	eventType     = "type"
+	outputTokens  = "output_tokens"
+	messageField  = "message"
+	textField     = "text"
+	indexField    = "index"
+	testSub       = "personal"
+	testProvider  = "openai"
+	testRepo      = "example/project"
+	testBranch    = "work"
+	responsesPath = "/v1/responses"
+	testResult    = `{"summary":"Finished","commits":["abc"],"findings":["one"],"questions":["two"]}`
 )
 
 func profile(origin string) Profile {
@@ -43,6 +48,7 @@ type roundTrip func(*http.Request) (*http.Response, error)
 
 func (f roundTrip) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+// Under write access every allowed git route carries the host's login.
 func TestProxyRoutes(t *testing.T) {
 	for _, tc := range []struct {
 		path, method, ctype string
@@ -55,7 +61,7 @@ func TestProxyRoutes(t *testing.T) {
 		{"/git/example/project.git/%2e%2e/git-receive-pack", http.MethodPost, "", false, false},
 		{"/git/example/project.git/git-receive-pack", http.MethodPost, jsonMedia, false, false},
 		{"/git/example/project.git/hooks/post-update", http.MethodGet, "", false, false},
-		{"/v1/responses", http.MethodPost, jsonMedia, true, false},
+		{responsesPath, http.MethodPost, jsonMedia, true, false},
 		{"/v1/messages", http.MethodPost, jsonMedia, false, false},
 		{"/v1/repos", http.MethodGet, "", false, false},
 		{"https://example.org/v1/responses", http.MethodPost, "", false, false},
@@ -66,7 +72,7 @@ func TestProxyRoutes(t *testing.T) {
 				calls++
 				if tc.git {
 					u, p, ok := r.BasicAuth()
-					if !ok || u != "host" || p != fixtureLogin || r.URL.Host != "github.com" || !strings.HasPrefix(r.URL.Path, "/"+testRepo+".git/") {
+					if !ok || u != fixtureUser || p != fixtureLogin || r.URL.Host != "github.com" || !strings.HasPrefix(r.URL.Path, "/"+testRepo+".git/") {
 						t.Error("unexpected git request")
 					}
 				} else if r.Header.Get("Authorization") != "" || r.URL.Host != "model.example.org" {
@@ -79,12 +85,12 @@ func TestProxyRoutes(t *testing.T) {
 			})
 			p := profile("https://model.example.org")
 			p.Transport = f
-			h := sessionProxy{profile: p, repo: testRepo, gitTransport: f, login: func(_ context.Context, repo string) (string, string, error) {
+			h := sessionProxy{profile: p, repo: testRepo, access: executor.GitWrite, gitTransport: f, login: func(_ context.Context, repo string) (string, string, error) {
 				logins++
 				if repo != testRepo {
 					t.Error(repo)
 				}
-				return "host", fixtureLogin, nil
+				return fixtureUser, fixtureLogin, nil
 			}, pushed: func() {}}
 			request := httptest.NewRequest(tc.method, tc.path, nil)
 			request.Header.Set("Authorization", "Bearer untrusted")
@@ -97,6 +103,124 @@ func TestProxyRoutes(t *testing.T) {
 				t.Fatalf("code %d, upstream calls %d, credential requests %d", response.Code, calls, logins)
 			}
 		})
+	}
+}
+
+// Under none the proxy refuses every git request with 403, whatever the
+// repository or service, and model routes keep working. Under read it forwards
+// git-upload-pack with the host's login and refuses receive-pack with 403;
+// under write it forwards both with the login. A refusal never reads the login.
+func TestProxyGitAccess(t *testing.T) {
+	type request struct{ method, path, ctype string }
+	project := "/git/" + testRepo + ".git"
+	var (
+		uploadRefs  = request{http.MethodGet, project + "/info/refs?service=" + uploadPack, ""}
+		fetch       = request{http.MethodPost, project + "/" + uploadPack, "application/x-" + uploadPack + "-request"}
+		receiveRefs = request{http.MethodGet, project + "/info/refs?service=" + receivePack, ""}
+		push        = request{http.MethodPost, project + "/" + receivePack, "application/x-" + receivePack + "-request"}
+		otherRepo   = request{http.MethodGet, "/git/example/other.git/info/refs?service=" + uploadPack, ""}
+		model       = request{http.MethodPost, responsesPath, jsonMedia}
+	)
+	const (
+		noGit    = "git refused: this runner's git access is none"
+		readOnly = "push refused: this runner's git access is read"
+		accepted = "ok refs/heads/work\n"
+	)
+	for _, tc := range []struct {
+		access  executor.GitAccess
+		req     request
+		refusal string // empty: forwarded
+		login   bool
+	}{
+		{executor.GitNone, uploadRefs, noGit, false},
+		{executor.GitNone, fetch, noGit, false},
+		{executor.GitNone, receiveRefs, noGit, false},
+		{executor.GitNone, push, noGit, false},
+		{executor.GitNone, otherRepo, noGit, false},
+		{executor.GitNone, model, "", false},
+		{executor.GitRead, uploadRefs, "", true},
+		{executor.GitRead, fetch, "", true},
+		{executor.GitRead, receiveRefs, readOnly, false},
+		{executor.GitRead, push, readOnly, false},
+		{executor.GitWrite, uploadRefs, "", true},
+		{executor.GitWrite, fetch, "", true},
+		{executor.GitWrite, receiveRefs, "", true},
+		{executor.GitWrite, push, "", true},
+	} {
+		t.Run(string(tc.access)+" "+tc.req.method+" "+tc.req.path, func(t *testing.T) {
+			calls, logins, pushes := 0, 0, 0
+			upstream := roundTrip(func(r *http.Request) (*http.Response, error) {
+				calls++
+				user, password, basic := r.BasicAuth()
+				if tc.login && (!basic || user != fixtureUser || password != fixtureLogin) || !tc.login && r.Header.Get("Authorization") != "" {
+					t.Error("unexpected authorization")
+				}
+				var status string
+				if tc.req == push {
+					status = fmt.Sprintf("%04x%s", len(accepted)+4, accepted)
+				}
+				return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(status))}, nil
+			})
+			p := profile("https://model.example.org")
+			p.Transport = upstream
+			h := sessionProxy{profile: p, repo: testRepo, access: tc.access, gitTransport: upstream,
+				login: func(context.Context, string) (string, string, error) {
+					logins++
+					return fixtureUser, fixtureLogin, nil
+				}, pushed: func() { pushes++ }}
+			request := httptest.NewRequest(tc.req.method, tc.req.path, nil)
+			request.Header.Set("Authorization", "Bearer untrusted")
+			request.Header.Set("Content-Type", tc.req.ctype)
+			response := httptest.NewRecorder()
+			h.ServeHTTP(response, request)
+			if tc.refusal == "" {
+				if response.Code != http.StatusOK || calls != 1 {
+					t.Fatalf("code %d, upstream calls %d", response.Code, calls)
+				}
+			} else if response.Code != http.StatusForbidden || calls != 0 || !strings.Contains(response.Body.String(), tc.refusal) {
+				t.Fatalf("code %d, upstream calls %d, body %q", response.Code, calls, response.Body)
+			}
+			wantLogins := 0
+			if tc.login {
+				wantLogins = 1
+			}
+			if logins != wantLogins {
+				t.Fatalf("credential requests %d", logins)
+			}
+			if (pushes == 1) != (tc.access == executor.GitWrite && tc.req == push) {
+				t.Fatalf("recorded pushes %d", pushes)
+			}
+		})
+	}
+}
+
+// Without git access the launch script receives no repository or branch, so
+// the container gets no checkout and no git remote pointing at the host.
+func TestContainerArgsGitAccess(t *testing.T) {
+	o := runnerapi.Offer{Task: "task", Repo: testRepo, Branch: testBranch}
+	for _, tc := range []struct {
+		access       executor.GitAccess
+		repo, branch string
+	}{
+		{"", "", ""},
+		{executor.GitNone, "", ""},
+		{executor.GitRead, testRepo, testBranch},
+		{executor.GitWrite, testRepo, testBranch},
+	} {
+		args := containerArgs(profile("https://model.example.org"), o, tc.access, "/run/prompt", "/run/session.sock", "Test", "tester@example.org")
+		i := slices.Index(args, launch)
+		if i < 0 || len(args) < i+4 || args[i+2] != tc.repo || args[i+3] != tc.branch {
+			t.Fatalf("access %q: launch arguments %q", tc.access, args[i+1:])
+		}
+		if tc.repo == "" && slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, testRepo) }) {
+			t.Fatalf("access %q: repository in container arguments", tc.access)
+		}
+	}
+}
+
+func TestNewRejectsUnknownGitAccess(t *testing.T) {
+	if _, err := New(Config{Directory: filepath.Join(t.TempDir(), "sessions"), GitAccess: "admin"}); err == nil || !strings.Contains(err.Error(), "none, read, write") {
+		t.Fatalf("unknown git access: %v", err)
 	}
 }
 
@@ -168,7 +292,7 @@ func TestDockerSession(t *testing.T) {
 			called := make(chan struct{}, 1)
 			isolated := make(chan struct{}, 1)
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/v1/responses" {
+				if r.URL.Path != responsesPath {
 					http.NotFound(w, r)
 					return
 				}
@@ -230,14 +354,14 @@ func TestDockerSession(t *testing.T) {
 				emit("response.completed", map[string]any{"response": map[string]any{"id": "resp_1", "status": "completed", "output": []any{item}, usageField: map[string]any{"input_tokens": 11, outputTokens: 4, "total_tokens": 15}}})
 			}))
 			defer server.Close()
-			e, err := New(Config{Directory: filepath.Join(t.TempDir(), "sessions"), Profiles: []Profile{profile(server.URL)}, GitName: "Test", GitEmail: "tester@example.org", GitTransport: gitTransport})
+			e, err := New(Config{Directory: filepath.Join(t.TempDir(), "sessions"), Profiles: []Profile{profile(server.URL)}, GitName: "Test", GitEmail: "tester@example.org", GitAccess: executor.GitWrite, GitTransport: gitTransport})
 			if err != nil {
 				t.Fatal(err)
 			}
 			o := runnerapi.Offer{Task: "task", Harness: codex, Kind: "test", Subscription: testSub, Provider: testProvider, Subject: "Check workspace isolation"}
 			if !tc.stop {
 				o.Repo = testRepo
-				o.Branch = "work"
+				o.Branch = testBranch
 			}
 			reports := make(chan runnerapi.SessionReport, 32)
 			if err = e.Start(ctx, o, func(r runnerapi.SessionReport) { reports <- r }); err != nil {
