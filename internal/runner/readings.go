@@ -65,10 +65,14 @@ func (o *observations) publish(ctx context.Context, c client) error {
 	return nil
 }
 
-func (c Config) inputEvent(e fsnotify.Event) bool {
+func fileChanged(e fsnotify.Event, path string) bool {
 	// Kubernetes projected volumes rotate their ..data symlink, leaving
 	// each visible file's own symlink in place.
-	return e.Name == c.HostTokenFile || e.Name == c.ReadingsFile || filepath.Base(e.Name) == "..data"
+	return e.Name == path || e.Name == filepath.Join(filepath.Dir(path), "..data")
+}
+
+func (c Config) inputEvent(e fsnotify.Event) bool {
+	return fileChanged(e, c.HostTokenFile) || fileChanged(e, c.ReadingsFile)
 }
 
 func (c Config) watch() (*fsnotify.Watcher, error) {

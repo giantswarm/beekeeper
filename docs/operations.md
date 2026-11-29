@@ -106,6 +106,15 @@ discovery and JWKS on the same issuer host.
     hold across leaders.
 - A leader that loses its Lease exits, and starts again as a candidate.
 
+## When a runner logs `host_token_invalid`
+
+This can happen when the issuer retires a signing key while the host is
+offline. The coordinator refuses the stream with HTTP 403 and sends no offers.
+The runner stays up, warns once and retries at intervals up to one minute.
+Write a fresh Beekeeper-audience ID token for the registered host to the
+`hostTokenFile` path in the warning. The file change wakes the runner
+immediately, so it can reconnect without a restart.
+
 ## How the coordinator works
 
 - It is the only writer of task, session and runner status. It writes only

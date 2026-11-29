@@ -88,7 +88,10 @@ func unavailable(w http.ResponseWriter, detail string) {
 func (h *Handler) refuse(w http.ResponseWriter, r *http.Request, reason string, err error) {
 	h.o.Metrics.Refusals.WithLabelValues(r.URL.Path, reason).Inc()
 	h.o.Log.Warn("[AUDIT] refused", "action", r.URL.Path, "outcome", "failure", "reason", reason, "detail", err.Error())
-	httpx.WriteProblem(w, httpx.Problem{Status: http.StatusForbidden, Detail: err.Error()})
+	httpx.WriteProblem(w, httpx.Problem{
+		Status: http.StatusForbidden, Detail: err.Error(),
+		Extensions: map[string]any{"reason": reason},
+	})
 }
 
 func bearer(r *http.Request) string {
@@ -145,7 +148,7 @@ func (h *Handler) runner(w http.ResponseWriter, r *http.Request, c *coordinator.
 		unavailable(w, "the token issuer is unavailable")
 		return coordinator.RunnerRef{}, false
 	case err != nil:
-		h.refuse(w, r, "host_token_invalid", err)
+		h.refuse(w, r, runnerapi.ReasonHostTokenInvalid, err)
 		return coordinator.RunnerRef{}, false
 	}
 	ref, err := c.AuthenticateRunner(r.Context(), auth.HashRunnerKey(key), host)

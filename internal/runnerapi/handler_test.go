@@ -373,6 +373,30 @@ func TestRefusals(t *testing.T) {
 	}
 }
 
+func TestUnverifiableHostTokenGetsNoOffer(t *testing.T) {
+	e := newEnv(t)
+	r := e.register(alice, atlas, "worker", 1)
+	r.ready(atlas)
+	task := e.offer(atlas, "queued-task")
+
+	// The claims name the registered host, but the signing key is unknown.
+	unverifiable := authtest.NewIssuer().Person(alice, nil, start.Add(-time.Hour))
+	e.srv.Client().Timeout = 5 * time.Second // Bound the read if the refused stream opens.
+	status, body := e.call(http.MethodGet, api.PathStream, r.key, unverifiable, nil)
+	var problem struct {
+		Reason string `json:"reason"`
+	}
+	if err := json.Unmarshal(body, &problem); err != nil || status != http.StatusForbidden || problem.Reason != api.ReasonHostTokenInvalid {
+		t.Fatalf("refused stream = %d %s", status, body)
+	}
+	if v := e.task(atlas, task); v.State != v1alpha1.TaskQueued || v.Runner != "" {
+		t.Fatalf("task placed with an unverifiable host token: %+v", v)
+	}
+	if m := r.stream().next(); m.Type != api.MessageOffer || m.Offer.Task != task {
+		t.Fatalf("offer after host token renewal = %+v", m)
+	}
+}
+
 func registration(org, name string) api.RegisterRequest {
 	return api.RegisterRequest{Organization: org, Name: name, Slots: 1}
 }

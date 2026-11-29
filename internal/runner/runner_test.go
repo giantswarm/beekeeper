@@ -1,6 +1,7 @@
 package runner_test
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"io"
@@ -9,6 +10,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -36,7 +38,7 @@ func replace(t *testing.T, path string, data string) {
 	}
 }
 
-func run(t *testing.T, h http.HandlerFunc) runner.Config {
+func testConfig(t *testing.T, h http.HandlerFunc) runner.Config {
 	t.Helper()
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
@@ -45,6 +47,12 @@ func run(t *testing.T, h http.HandlerFunc) runner.Config {
 	replace(t, cfg.KeyFile, key)
 	replace(t, cfg.HostTokenFile, token)
 	replace(t, cfg.ReadingsFile, "pressure: {}")
+	return cfg
+}
+
+func run(t *testing.T, h http.HandlerFunc) runner.Config {
+	t.Helper()
+	cfg := testConfig(t, h)
 	ctx, cancel := context.WithCancel(t.Context())
 	done := make(chan error, 1)
 	go func() {
@@ -190,5 +198,77 @@ func TestReconnectPreservesSessionAndRetriesItsOutcome(t *testing.T) {
 	_ = next(t, finished)
 	if streams.Load() != 2 || accepts.Load() != 1 || terminal.Load() != 2 {
 		t.Fatalf("streams %d, accepts %d, terminal attempts %d", streams.Load(), accepts.Load(), terminal.Load())
+	}
+}
+
+func TestHostTokenRefusalWaitsForRenewal(t *testing.T) {
+	var refusals atomic.Int32
+	thirdRefusal := make(chan struct{})
+	connected := make(chan struct{}, 1)
+	const renewed = "renewed-host-token"
+	cfg := testConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Header.Get(api.HostTokenHeader) {
+		case token:
+			w.Header().Set("Content-Type", "application/problem+json")
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = io.WriteString(w, `{"reason":"host_token_invalid"}`)
+			if refusals.Add(1) == 3 {
+				close(thirdRefusal)
+			}
+		case renewed:
+			if r.URL.Path == api.PathPrefix+api.PathStream {
+				hello(w)
+				connected <- struct{}{}
+				<-r.Context().Done()
+			}
+		default:
+			t.Error("unexpected host token")
+		}
+	})
+
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	var logs bytes.Buffer
+	done := make(chan error, 1)
+	go func() {
+		done <- runner.Run(ctx, cfg, fake.New(time.Hour), slog.New(slog.NewTextHandler(&logs, nil)))
+	}()
+
+	next(t, thirdRefusal)
+	// The third refusal would wait one second without the file notification.
+	replace(t, cfg.HostTokenFile, renewed)
+	select {
+	case <-connected:
+	case err := <-done:
+		t.Fatalf("runner exited before reconnecting: %v", err)
+	case <-time.After(750 * time.Millisecond):
+		t.Fatal("renewing the host token did not wake the runner")
+	}
+	cancel()
+	if err := next(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if got := refusals.Load(); got != 3 {
+		t.Fatalf("got %d refusals, want 3", got)
+	}
+	if s := logs.String(); strings.Count(s, "level=WARN") != 1 || !strings.Contains(s, api.ReasonHostTokenInvalid) || !strings.Contains(s, cfg.HostTokenFile) {
+		t.Fatalf("expected one warning naming the reason and token file, got %s", s)
+	}
+}
+
+func TestOtherForbiddenResponsesStopRunner(t *testing.T) {
+	for _, body := range []string{`{"reason":"host_mismatch"}`, `{"detail":"host_token_invalid"}`, "Forbidden"} {
+		t.Run(body, func(t *testing.T) {
+			cfg := testConfig(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusForbidden)
+				_, _ = io.WriteString(w, body)
+			})
+			ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			err := runner.Run(ctx, cfg, fake.New(time.Hour), slog.New(slog.DiscardHandler))
+			if err == nil || !strings.Contains(err.Error(), "403 Forbidden") {
+				t.Fatalf("Run returned %v, want the 403 error", err)
+			}
+		})
 	}
 }

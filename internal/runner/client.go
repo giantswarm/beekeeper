@@ -21,8 +21,9 @@ type client struct {
 }
 
 type responseError struct {
-	path string
-	code int
+	path   string
+	code   int
+	reason string
 }
 
 func (e *responseError) Error() string {
@@ -58,8 +59,17 @@ func (c client) request(ctx context.Context, method, path string, body io.Reader
 		return nil, err
 	}
 	if resp.StatusCode/100 != 2 {
-		_ = resp.Body.Close()
-		return nil, &responseError{path, resp.StatusCode}
+		defer func() { _ = resp.Body.Close() }()
+		refusal := &responseError{path: path, code: resp.StatusCode}
+		if resp.StatusCode == http.StatusForbidden {
+			var problem struct {
+				Reason string `json:"reason"`
+			}
+			if json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&problem) == nil {
+				refusal.reason = problem.Reason
+			}
+		}
+		return nil, refusal
 	}
 	return resp, nil
 }
