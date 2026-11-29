@@ -40,7 +40,7 @@ func Run(ctx context.Context, cfg Config, exec executor.Executor, log *slog.Logg
 	if err := cfg.validate(); err != nil {
 		return err
 	}
-	key, err := credential(cfg.KeyFile)
+	key, err := ReadCredential(cfg.KeyFile)
 	if err != nil {
 		return err
 	}

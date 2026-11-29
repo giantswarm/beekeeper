@@ -40,7 +40,7 @@ func (o *observations) publish(ctx context.Context, c client) error {
 	if next.Pressure == nil {
 		return errors.New("readingsFile requires a pressure observation")
 	}
-	token, err := credential(c.cfg.HostTokenFile)
+	token, err := ReadCredential(c.cfg.HostTokenFile)
 	if err != nil {
 		return err
 	}

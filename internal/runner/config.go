@@ -89,7 +89,8 @@ func (c Config) validate() error {
 	return nil
 }
 
-func credential(path string) (string, error) {
+// ReadCredential reads a single host-owned credential file.
+func ReadCredential(path string) (string, error) {
 	b, err := os.ReadFile(path) // #nosec G304 -- host-supplied credential file.
 	if err != nil {
 		return "", err

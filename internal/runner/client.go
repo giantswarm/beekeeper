@@ -40,7 +40,7 @@ func retryable(err error) bool {
 }
 
 func (c client) request(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
-	token, err := credential(c.cfg.HostTokenFile)
+	token, err := ReadCredential(c.cfg.HostTokenFile)
 	if err != nil {
 		return nil, err
 	}
