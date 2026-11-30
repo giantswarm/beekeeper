@@ -131,6 +131,10 @@ ignored and answered `{"kept": false}`.
 ## Errors
 
 Errors are `application/problem+json` (RFC 9457) with a `detail`.
+A `403` with `"reason":"host_token_invalid"` means the coordinator could
+not verify the host token or identify a person from it. The coordinator
+refuses the stream before sending a hello or any offers. A client can retry
+when the host supplies a fresh token.
 
 | Status | When |
 |---|---|

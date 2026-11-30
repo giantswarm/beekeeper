@@ -18,6 +18,8 @@ import (
 	api "github.com/giantswarm/beekeeper/pkg/runnerapi"
 )
 
+const initialReconnectDelay = 250 * time.Millisecond
+
 type heartbeat struct {
 	interval, lease time.Duration
 }
@@ -63,7 +65,8 @@ func Run(ctx context.Context, cfg Config, exec executor.Executor, log *slog.Logg
 			return fmt.Errorf("list recorded sessions: %w", err)
 		}
 	}
-	delay := 250 * time.Millisecond
+	delay := initialReconnectDelay
+	var hostTokenDelay time.Duration
 	for ctx.Err() == nil {
 		// Publish before connecting. An old pressure snapshot must not open
 		// placement before the host's current busy flag reaches the leader.
@@ -72,11 +75,16 @@ func Run(ctx context.Context, cfg Config, exec executor.Executor, log *slog.Logg
 			var connected bool
 			connected, err = p.stream(ctx, w)
 			if connected {
-				delay = 250 * time.Millisecond
+				delay = initialReconnectDelay
+				hostTokenDelay = 0
 			}
 		}
 		if ctx.Err() != nil {
 			break
+		}
+		if hostTokenRefused(err) {
+			hostTokenDelay = p.waitForHostToken(ctx, w, hostTokenDelay)
+			continue
 		}
 		if !retryable(err) {
 			return err
@@ -89,6 +97,30 @@ func Run(ctx context.Context, cfg Config, exec executor.Executor, log *slog.Logg
 		delay = min(5*time.Second, 2*delay)
 	}
 	return nil
+}
+
+// waitForHostToken returns the delay used for this refusal. A successful
+// connection resets it to zero, so each refusal episode logs once.
+func (p *process) waitForHostToken(ctx context.Context, w *fsnotify.Watcher, previous time.Duration) time.Duration {
+	delay := min(2*previous, time.Minute)
+	if previous == 0 {
+		p.log.Warn("host token refused, waiting for renewal", "reason", api.ReasonHostTokenInvalid, "hostTokenFile", p.cfg.HostTokenFile)
+		delay = initialReconnectDelay
+	}
+	timeout := time.After(delay)
+	for {
+		select {
+		case <-ctx.Done():
+		case <-timeout:
+		case err := <-w.Errors:
+			p.log.Debug("retrying after file watcher error", "error", err)
+		case event := <-w.Events:
+			if !fileChanged(event, p.cfg.HostTokenFile) {
+				continue
+			}
+		}
+		return delay
+	}
 }
 
 func (p *process) stream(ctx context.Context, w *fsnotify.Watcher) (bool, error) {

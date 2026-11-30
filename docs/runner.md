@@ -126,6 +126,13 @@ the runner is idle.
 
 ## Sessions and reconnects
 
+If the coordinator refuses the host token with `host_token_invalid`, the runner
+stays up and logs one warning with the reason and the `hostTokenFile` path. It
+retries with exponential backoff up to one minute. Renew the token in that
+file to trigger an immediate reconnect. The runner receives no offers while
+the coordinator cannot verify its host. Running sessions keep retrying their
+reports and stop only when their lease runs out without one accepted.
+
 The process holds one offer stream. After the coordinator acknowledges an
 acceptance with a session, the runner starts its executor. The executor reports
 progress and the terminal outcome. The runner sends heartbeats every third of

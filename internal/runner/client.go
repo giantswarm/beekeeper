@@ -21,8 +21,9 @@ type client struct {
 }
 
 type responseError struct {
-	path string
-	code int
+	path   string
+	code   int
+	reason string
 }
 
 func (e *responseError) Error() string {
@@ -34,9 +35,16 @@ func isStatus(err error, code int) bool {
 	return errors.As(err, &res) && res.code == code
 }
 
+// hostTokenRefused reports a refusal of the host token itself, which a
+// renewed host token file ends.
+func hostTokenRefused(err error) bool {
+	var res *responseError
+	return errors.As(err, &res) && res.code == http.StatusForbidden && res.reason == api.ReasonHostTokenInvalid
+}
+
 func retryable(err error) bool {
 	var res *responseError
-	return !errors.As(err, &res) || res.code >= 500 || res.code == http.StatusTooManyRequests
+	return !errors.As(err, &res) || res.code >= 500 || res.code == http.StatusTooManyRequests || hostTokenRefused(err)
 }
 
 func (c client) request(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
@@ -58,8 +66,17 @@ func (c client) request(ctx context.Context, method, path string, body io.Reader
 		return nil, err
 	}
 	if resp.StatusCode/100 != 2 {
-		_ = resp.Body.Close()
-		return nil, &responseError{path, resp.StatusCode}
+		defer func() { _ = resp.Body.Close() }()
+		refusal := &responseError{path: path, code: resp.StatusCode}
+		if resp.StatusCode == http.StatusForbidden {
+			var problem struct {
+				Reason string `json:"reason"`
+			}
+			if json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&problem) == nil {
+				refusal.reason = problem.Reason
+			}
+		}
+		return nil, refusal
 	}
 	return resp, nil
 }

@@ -31,6 +31,9 @@ const (
 // HostTokenHeader carries the host's OIDC ID token on every runner request.
 const HostTokenHeader = "X-Beekeeper-Host-Token" // #nosec G101 -- a header's name, not a credential.
 
+// ReasonHostTokenInvalid identifies a 403 when the host token fails verification or classification.
+const ReasonHostTokenInvalid = "host_token_invalid"
+
 // StreamContentType is the stream's content type: one JSON Message per line.
 const StreamContentType = "application/x-ndjson"
 
