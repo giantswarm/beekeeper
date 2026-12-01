@@ -74,6 +74,8 @@ func binding(r *v1alpha1.Runner) string {
 //     cluster runner to a ServiceAccount records the host's groups for its
 //     host check; binding it to another closes its stream.
 //   - A ServiceAccount updates only the offer of the runner bound to it.
+//     That offer is the runner's: a member who updates a runner bound to a
+//     ServiceAccount changes its binding and kind, and keeps its offer.
 func (c *Coordinator) Register(ctx context.Context, caller auth.Caller, req runnerapi.RegisterRequest) (runnerapi.RegisterResponse, error) {
 	if err := c.enter(); err != nil {
 		return runnerapi.RegisterResponse{}, err
@@ -86,6 +88,8 @@ func (c *Coordinator) Register(ctx context.Context, caller auth.Caller, req runn
 	}
 	existing := c.runners[key{org.Namespace, req.Name}]
 	var spec v1alpha1.RunnerSpec
+	// takeOffer is whether the request's offer applies.
+	takeOffer := true
 	switch {
 	case caller.IsServiceAccount():
 		if existing == nil || !boundTo(existing.obj, caller) {
@@ -112,6 +116,10 @@ func (c *Coordinator) Register(ctx context.Context, caller auth.Caller, req runn
 		if spec.ServiceAccount != "" {
 			spec.HostGroups = slices.Clone(caller.Groups)
 		}
+		if existing != nil && existing.obj.Spec.ServiceAccount != "" {
+			keepOffer(&spec, existing.obj.Spec)
+			takeOffer = false
+		}
 	default:
 		return runnerapi.RegisterResponse{}, c.refuse(OpRegisterRunner, "not_person", caller, "a runner's host is a person, not %s", caller.Subject)
 	}
@@ -125,37 +133,10 @@ func (c *Coordinator) Register(ctx context.Context, caller auth.Caller, req runn
 			}
 		}
 	}
-	var missing []*v1alpha1.Subscription
-	for _, h := range req.Harnesses {
-		sub := c.subs[key{org.Namespace, h.Subscription}]
-		switch {
-		case sub != nil && h.Provider != "" && sub.Spec.Provider != h.Provider:
-			return runnerapi.RegisterResponse{}, fmt.Errorf("%w: subscription %s is %s's, not %s's", ErrConflict, h.Subscription, sub.Spec.Provider, h.Provider)
-		case sub != nil:
-		case h.Provider == "":
-			return runnerapi.RegisterResponse{}, fmt.Errorf("%w: subscription %s doesn't exist yet: name its provider", ErrInvalid, h.Subscription)
-		case !slices.ContainsFunc(missing, func(s *v1alpha1.Subscription) bool { return s.Name == h.Subscription }):
-			missing = append(missing, &v1alpha1.Subscription{
-				ObjectMeta: metav1.ObjectMeta{Name: h.Subscription, Namespace: org.Namespace},
-				Spec:       v1alpha1.SubscriptionSpec{Provider: h.Provider},
-			})
+	if takeOffer {
+		if err := c.setOffer(ctx, org.Namespace, req, &spec); err != nil {
+			return runnerapi.RegisterResponse{}, err
 		}
-	}
-	for _, sub := range missing {
-		if err := c.store.Create(ctx, sub); err != nil {
-			return runnerapi.RegisterResponse{}, fmt.Errorf("create subscription %s: %w", sub.Name, err)
-		}
-		c.subs[keyOf(sub)] = sub
-	}
-
-	spec.Slots = req.Slots
-	spec.Focus = req.Focus
-	spec.Purposes = req.Purposes
-	spec.Capabilities = req.Capabilities
-	spec.Limits = req.Limits
-	spec.Harnesses = nil
-	for _, h := range req.Harnesses {
-		spec.Harnesses = append(spec.Harnesses, v1alpha1.Harness{Name: h.Name, Subscription: h.Subscription})
 	}
 	if existing != nil {
 		if err := c.update(ctx, existing, caller, spec); err != nil {
@@ -175,6 +156,50 @@ func (c *Coordinator) Register(ctx context.Context, caller auth.Caller, req runn
 		"organization", org.Name, "runner", req.Name, "created", existing == nil, "serviceAccount", spec.ServiceAccount)
 	c.reconcile(ctx)
 	return runnerapi.RegisterResponse{Runner: req.Name, Created: existing == nil}, nil
+}
+
+// keepOffer copies a runner's offer into its new spec.
+func keepOffer(spec *v1alpha1.RunnerSpec, from v1alpha1.RunnerSpec) {
+	spec.Slots, spec.Focus, spec.Purposes = from.Slots, from.Focus, from.Purposes
+	spec.Harnesses, spec.Capabilities, spec.Limits = from.Harnesses, from.Capabilities, from.Limits
+}
+
+// setOffer sets a registration's offer in spec, and creates the
+// Subscriptions of its harnesses that don't exist yet.
+func (c *Coordinator) setOffer(ctx context.Context, namespace string, req runnerapi.RegisterRequest, spec *v1alpha1.RunnerSpec) error {
+	var missing []*v1alpha1.Subscription
+	for _, h := range req.Harnesses {
+		sub := c.subs[key{namespace, h.Subscription}]
+		switch {
+		case sub != nil && h.Provider != "" && sub.Spec.Provider != h.Provider:
+			return fmt.Errorf("%w: subscription %s is %s's, not %s's", ErrConflict, h.Subscription, sub.Spec.Provider, h.Provider)
+		case sub != nil:
+		case h.Provider == "":
+			return fmt.Errorf("%w: subscription %s doesn't exist yet: name its provider", ErrInvalid, h.Subscription)
+		case !slices.ContainsFunc(missing, func(s *v1alpha1.Subscription) bool { return s.Name == h.Subscription }):
+			missing = append(missing, &v1alpha1.Subscription{
+				ObjectMeta: metav1.ObjectMeta{Name: h.Subscription, Namespace: namespace},
+				Spec:       v1alpha1.SubscriptionSpec{Provider: h.Provider},
+			})
+		}
+	}
+	for _, sub := range missing {
+		if err := c.store.Create(ctx, sub); err != nil {
+			return fmt.Errorf("create subscription %s: %w", sub.Name, err)
+		}
+		c.subs[keyOf(sub)] = sub
+	}
+
+	spec.Slots = req.Slots
+	spec.Focus = req.Focus
+	spec.Purposes = req.Purposes
+	spec.Capabilities = req.Capabilities
+	spec.Limits = req.Limits
+	spec.Harnesses = nil
+	for _, h := range req.Harnesses {
+		spec.Harnesses = append(spec.Harnesses, v1alpha1.Harness{Name: h.Name, Subscription: h.Subscription})
+	}
+	return nil
 }
 
 // update stores a registered runner's new spec. A runner bound to another

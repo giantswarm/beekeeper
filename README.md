@@ -12,6 +12,8 @@ The new version is landing in parts:
   [docs/operations.md](docs/operations.md)).
 - `beekeeper runner --config <file> --executor fake` connects a registered host, runs
   fake sessions and reports pressure, usage and heartbeats ([docs/runner.md](docs/runner.md)).
+  `beekeeper runner login` logs the host in, and `beekeeper runner register` binds a cluster
+  runner to its ServiceAccount.
 - `api/v1alpha1`, Beekeeper's resources: runners, agent tasks, agent sessions and
   subscriptions ([docs/api.md](docs/api.md)), with their generated CustomResourceDefinitions in
   `config/crd`.

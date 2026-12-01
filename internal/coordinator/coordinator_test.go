@@ -362,6 +362,41 @@ func TestANewLeaderChecksARefusedClusterRunnerHost(t *testing.T) {
 	}
 }
 
+func TestTheHostKeepsAClusterRunnersOffer(t *testing.T) {
+	e := newEnv(t)
+	// The host's offer applies when they create the runner.
+	if _, err := e.c.Register(e.ctx, person(alice), registration(bumblebee, "builder", cluster("builder"), slots(0))); err != nil {
+		t.Fatal(err)
+	}
+	var stored v1alpha1.Runner
+	e.stored(bumblebeeNS, "builder", &stored)
+	if s := stored.Spec; s.Slots != 0 || len(s.Harnesses) != 1 {
+		t.Fatalf("the host's offer = %+v", s)
+	}
+	if _, err := e.c.Register(e.ctx, serviceAccount(bumblebeeNS, "builder"), registration(bumblebee, "builder", slots(3), withCapabilities(docker))); err != nil {
+		t.Fatal(err)
+	}
+	// Binding it again changes its binding and keeps the runner's offer.
+	// The host's harness isn't the runner's, so its Subscription isn't
+	// created.
+	other := func(r *runnerapi.RegisterRequest) {
+		r.Harnesses = []runnerapi.Harness{{Name: "gemini", Subscription: "gemini-1", Provider: "google"}}
+		r.Focus, r.Purposes = "team:Atlas", []string{"review"}
+	}
+	res, err := e.c.Register(e.ctx, person(alice), registration(bumblebee, "builder", cluster("builder-2"), slots(5), other))
+	if err != nil || res.Created {
+		t.Fatalf("binding again = %+v, %v", res, err)
+	}
+	e.stored(bumblebeeNS, "builder", &stored)
+	if s := stored.Spec; s.ServiceAccount != "builder-2" || s.Slots != 3 || !slices.Equal(s.Capabilities, []string{docker}) ||
+		s.Focus != "" || s.Purposes != nil || len(s.Harnesses) != 1 || s.Harnesses[0].Subscription != claude1 {
+		t.Fatalf("runner after binding it again = %+v", s)
+	}
+	if err := e.client.Get(e.ctx, client.ObjectKey{Namespace: bumblebeeNS, Name: "gemini-1"}, &v1alpha1.Subscription{}); !apierrors.IsNotFound(err) {
+		t.Errorf("the host's subscription: %v", err)
+	}
+}
+
 func TestAnExpiredHostTokenMeansNoOffer(t *testing.T) {
 	e := newEnv(t)
 	r := e.register(alice, registration(bumblebee, "laptop"))
