@@ -51,14 +51,16 @@ organizations:
 
 // fakeAccess allows every person but those it denies.
 type fakeAccess struct {
-	mu     sync.Mutex
-	denied map[string]string
-	err    error
+	mu       sync.Mutex
+	denied   map[string]string
+	err      error
+	reviewed auth.Caller
 }
 
 func (f *fakeAccess) Review(_ context.Context, person auth.Caller, namespace string) (bool, string, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	f.reviewed = person
 	if f.err != nil {
 		return false, "", f.err
 	}
@@ -66,6 +68,13 @@ func (f *fakeAccess) Review(_ context.Context, person auth.Caller, namespace str
 		return false, reason, nil
 	}
 	return true, "", nil
+}
+
+// last is the person the latest review was of.
+func (f *fakeAccess) last() auth.Caller {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	return f.reviewed
 }
 
 func (f *fakeAccess) deny(user, reason string) {
@@ -167,14 +176,18 @@ func person(name string) auth.Caller {
 	return auth.Caller{Kind: auth.KindPerson, Username: name, Subject: name}
 }
 
-func (e *env) hostToken(name string, valid time.Duration) auth.HostToken {
-	return auth.HostToken{Caller: person(name), Expiry: e.clk.Now().Add(valid)}
+func serviceAccount(namespace, name string) auth.Caller {
+	return auth.Caller{Kind: auth.KindServiceAccount, Namespace: namespace, ServiceAccount: name,
+		Subject: "system:serviceaccount:" + namespace + ":" + name}
 }
 
-// runner is a registered runner, its key and its stream.
+func (e *env) hostToken(name string, valid time.Duration) auth.Credential {
+	return auth.Credential{Caller: person(name), Expiry: e.clk.Now().Add(valid)}
+}
+
+// runner is a registered runner and its stream.
 type runner struct {
 	ref  coordinator.RunnerRef
-	key  string
 	conn *coordinator.Conn
 }
 
@@ -201,15 +214,21 @@ func withCapabilities(c ...string) func(*runnerapi.RegisterRequest) {
 // token valid for an hour.
 func (e *env) register(host string, req runnerapi.RegisterRequest) *runner {
 	e.t.Helper()
-	res, err := e.c.Register(e.ctx, person(host), req)
-	if err != nil {
+	if _, err := e.c.Register(e.ctx, person(host), req); err != nil {
 		e.t.Fatalf("register %s: %v", req.Name, err)
 	}
-	ref, err := e.c.AuthenticateRunner(e.ctx, auth.HashRunnerKey(res.Key), e.hostToken(host, time.Hour))
+	ref, err := e.c.AuthenticateRunner(e.ctx, e.hostToken(host, time.Hour), req.Organization, req.Name)
 	if err != nil {
 		e.t.Fatalf("authenticate %s: %v", req.Name, err)
 	}
-	return &runner{ref: ref, key: res.Key}
+	return &runner{ref: ref}
+}
+
+// authenticate authenticates a runner again with a host token valid for
+// valid.
+func (e *env) authenticate(r *runner, host string, valid time.Duration) error {
+	_, err := e.c.AuthenticateRunner(e.ctx, e.hostToken(host, valid), r.ref.Organization, r.ref.Name)
+	return err
 }
 
 // ready reports good pressure and a reading on pace, and connects.

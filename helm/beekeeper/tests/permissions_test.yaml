@@ -39,7 +39,7 @@ tests:
       path: subjects
       value: [{kind: ServiceAccount, name: coordinator, namespace: services}]
     documentIndex: 1
-- it: grants only access review creation cluster-wide
+- it: grants only access and token review creation cluster-wide
   template: templates/rbac-access-reviews.yaml
   documentSelector: {path: kind, value: ClusterRole}
   asserts:
@@ -48,6 +48,9 @@ tests:
       value:
       - apiGroups: [authorization.k8s.io]
         resources: [subjectaccessreviews]
+        verbs: [create]
+      - apiGroups: [authentication.k8s.io]
+        resources: [tokenreviews]
         verbs: [create]
 - it: reads and renews only this release's Lease
   template: templates/rbac-leader.yaml

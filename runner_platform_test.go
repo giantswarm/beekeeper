@@ -117,8 +117,9 @@ func TestPlatformExecutorFactoryRefusesGitRead(t *testing.T) {
 	token := filepath.Join(dir, "service.token")
 	path := filepath.Join(dir, "runner.yaml")
 	config := fmt.Sprintf(`serverURL: https://beekeeper.example.org
-keyFile: key
-hostTokenFile: host.token
+organization: example
+name: laptop
+tokenFile: beekeeper.token
 readingsFile: readings.yaml
 git: {access: read}
 executorConfig:
@@ -431,12 +432,12 @@ func platformServices(t *testing.T, write func(string, []byte) string, tools map
 // writePlatformConfig writes the platform runner's configuration and the
 // files it names. workspace is the executor's workspaceManager line, if any.
 func writePlatformConfig(write func(string, []byte) string, dir, coordURL, servicesURL string, access executor.GitAccess, profileWorkspace, workspace string) string {
-	write("runner.key", []byte("fixture-runner"))
-	write("host.token", []byte("fixture-host"))
+	write("beekeeper.token", []byte("fixture-host"))
 	write("readings.yaml", []byte("pressure: {}"))
 	return write("runner.yaml", fmt.Appendf(nil, `serverURL: %q
-keyFile: runner.key
-hostTokenFile: host.token
+organization: example
+name: laptop
+tokenFile: beekeeper.token
 readingsFile: readings.yaml
 git: {access: %s}
 executorConfig:

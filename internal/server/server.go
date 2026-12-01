@@ -148,7 +148,7 @@ func addServices(ctx context.Context, mgr manager.Manager, cfg *config.Config, l
 		probe.SetReady(current.Load() != nil)
 		probe.Readiness(w, r)
 	})
-	authenticate := auth.NewAuthenticator(verifier, cfg, clk)
+	authenticate := auth.NewAuthenticator(verifier, auth.NewTokenReviewer(mgr.GetClient(), cfg.OIDC.Audience, clk), cfg, clk)
 	mux.Handle("/mcp", mcpserver.New(current.Load, authenticate, m, log))
 	runnerapi.New(runnerapi.Options{
 		Coordinator: current.Load,

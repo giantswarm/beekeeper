@@ -9,7 +9,7 @@ import (
 	"github.com/fsnotify/fsnotify"
 )
 
-func TestHostTokenBackoffCapsAtOneMinute(t *testing.T) {
+func TestTokenBackoffCapsAtOneMinute(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		p := &process{log: slog.New(slog.DiscardHandler)}
 		var delay time.Duration
@@ -19,7 +19,7 @@ func TestHostTokenBackoffCapsAtOneMinute(t *testing.T) {
 			4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute,
 		} {
 			start := time.Now()
-			delay = p.waitForHostToken(t.Context(), w, delay)
+			delay = p.waitForToken(t.Context(), w, "token_expired", delay)
 			if got := time.Since(start); got != want {
 				t.Fatalf("waited %v, want %v", got, want)
 			}

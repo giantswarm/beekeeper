@@ -78,7 +78,7 @@ func TestAuthenticatorCaller(t *testing.T) {
 	iss := authtest.NewIssuer()
 	other := authtest.NewIssuer()
 	clk := clocktesting.NewFakePassiveClock(now)
-	a := auth.NewAuthenticator(iss.Verifier(authtest.Audience, clk.Now), testConfig(t), clk)
+	a := auth.NewAuthenticator(iss.Verifier(authtest.Audience, clk.Now), nil, testConfig(t), clk)
 	exp := now.Add(time.Hour)
 
 	with := func(c map[string]any, kv ...any) map[string]any {
@@ -186,44 +186,51 @@ func TestAuthenticatorCaller(t *testing.T) {
 	}
 }
 
-func TestAuthenticatorHost(t *testing.T) {
+func TestAuthenticatorRunner(t *testing.T) {
 	iss := authtest.NewIssuer()
 	clk := clocktesting.NewFakePassiveClock(now)
-	a := auth.NewAuthenticator(iss.Verifier(authtest.Audience, clk.Now), testConfig(t), clk)
+	reviews := authtest.NewTokenReviews()
+	cluster := authtest.ServiceAccountToken(bumblebee, "runner", now.Add(time.Hour))
+	reviews.Accept(cluster, "system:serviceaccount:org-bumblebee:runner")
+	cfg := testConfig(t)
+	a := auth.NewAuthenticator(iss.Verifier(authtest.Audience, clk.Now), auth.NewTokenReviewer(reviews.Client(), authtest.Audience, clk), cfg, clk)
+	exp := now.Add(time.Hour)
 
-	expired := now.Add(-time.Hour)
-	h, err := a.Host(context.Background(), iss.Person(alice, nil, expired))
-	if err != nil {
-		t.Fatalf("an expired host token still says who the host is: %v", err)
+	c, err := a.Runner(t.Context(), iss.Person(alice, []string{"bumblebee"}, exp))
+	if err != nil || !c.IsPerson() || c.Username != alice || !slices.Equal(c.Groups, []string{dexBumblebee}) || !c.Expiry.Equal(exp) {
+		t.Errorf("a person's token: %+v, %v", c, err)
 	}
-	if h.Username != alice || !h.Expiry.Equal(expired) {
-		t.Errorf("host = %+v", h)
+	c, err = a.Runner(t.Context(), cluster)
+	if err != nil || !c.IsServiceAccount() || c.Namespace != bumblebee || c.ServiceAccount != "runner" || c.IsPerson() || c.IsPrincipalOf(bumblebee) {
+		t.Errorf("a ServiceAccount's token: %+v, %v", c, err)
 	}
-	if _, err := a.Host(context.Background(), iss.Principal(bbPrincipal, now.Add(time.Hour))); !errors.Is(err, auth.ErrInvalidToken) {
-		t.Errorf("a principal as host: error = %v", err)
-	}
-	if _, err := a.Host(context.Background(), authtest.NewIssuer().Person(alice, nil, now.Add(time.Hour))); !errors.Is(err, auth.ErrInvalidToken) {
-		t.Errorf("a host token of another key: error = %v", err)
-	}
-}
 
-func TestRunnerKey(t *testing.T) {
-	key, hash, err := auth.NewRunnerKey()
-	if err != nil {
-		t.Fatal(err)
+	for _, tt := range []struct {
+		name, raw string
+		err       error
+	}{
+		{"an expired person's token", iss.Person(alice, nil, now), auth.ErrExpiredToken},
+		{"a principal's token", iss.Principal(bbPrincipal, exp), auth.ErrInvalidToken},
+		{"the issuer's name on another key", authtest.NewIssuer().Person(alice, nil, exp), auth.ErrInvalidToken},
+		{"another issuer's token the API doesn't know", authtest.ServiceAccountToken(bumblebee, "stranger", exp), auth.ErrInvalidToken},
+		{"not a JWT", "garbage", auth.ErrInvalidToken},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if _, err := a.Runner(t.Context(), tt.raw); !errors.Is(err, tt.err) {
+				t.Errorf("error = %v, want %v", err, tt.err)
+			}
+		})
 	}
-	if len(key) != 43 || strings.ContainsAny(key, "+/=.") {
-		t.Errorf("key %q is not 32 bytes of unpadded base64url", key)
+	if n := reviews.Calls(); n != 2 {
+		t.Errorf("%d TokenReviews, want 2: the issuer's tokens and a non-JWT are never reviewed", n)
 	}
-	if len(hash) != 64 || hash != auth.HashRunnerKey(key) {
-		t.Errorf("hash = %q", hash)
+
+	without := auth.NewAuthenticator(iss.Verifier(authtest.Audience, clk.Now), nil, cfg, clk)
+	if _, err := without.Runner(t.Context(), cluster); !errors.Is(err, auth.ErrInvalidToken) {
+		t.Errorf("a ServiceAccount without a reviewer: %v", err)
 	}
-	other, _, _ := auth.NewRunnerKey()
-	if other == key {
-		t.Error("two keys are equal")
-	}
-	if auth.IsJWT(key) || !auth.IsJWT("a.b.c") {
-		t.Error("IsJWT confuses keys and JWTs")
+	if _, err := a.Caller(t.Context(), cluster); !errors.Is(err, auth.ErrInvalidToken) {
+		t.Errorf("a ServiceAccount's token as a caller of the tools: %v", err)
 	}
 }
 

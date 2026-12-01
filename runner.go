@@ -22,8 +22,8 @@ import (
 
 // Factories are wired by the runner host. A local or platform factory can
 // close over its host-authenticated clients (including per-service
-// audiences). The runner key and the organization's principal are never
-// executor credentials.
+// audiences). The runner's Beekeeper token and the organization's principal
+// are never executor credentials.
 var executorFactories = map[string]func(runner.Config) (executor.Executor, error){
 	"fake":     func(runner.Config) (executor.Executor, error) { return fake.New(time.Second), nil },
 	"local":    newLocalExecutor,

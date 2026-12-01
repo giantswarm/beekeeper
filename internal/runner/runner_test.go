@@ -22,9 +22,9 @@ import (
 )
 
 const (
-	token = "synthetic-host-token"
-	key   = "synthetic-runner-key"
+	token = "synthetic-token"
 	task  = "test-task"
+	named = "example/test"
 )
 
 func replace(t *testing.T, path string, data string) {
@@ -43,9 +43,11 @@ func testConfig(t *testing.T, h http.HandlerFunc) runner.Config {
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
-	cfg := runner.Config{ServerURL: srv.URL, KeyFile: filepath.Join(dir, "key"), HostTokenFile: filepath.Join(dir, "token"), ReadingsFile: filepath.Join(dir, "readings")}
-	replace(t, cfg.KeyFile, key)
-	replace(t, cfg.HostTokenFile, token)
+	cfg := runner.Config{
+		ServerURL: srv.URL, Organization: "example", Name: "test",
+		TokenFile: filepath.Join(dir, "token"), ReadingsFile: filepath.Join(dir, "readings"),
+	}
+	replace(t, cfg.TokenFile, token)
 	replace(t, cfg.ReadingsFile, "pressure: {}")
 	return cfg
 }
@@ -94,8 +96,8 @@ func TestObservationAndTokenReplacement(t *testing.T) {
 	usage := make(chan api.UsageReport, 8)
 	connected := make(chan struct{}, 1)
 	cfg := run(t, func(w http.ResponseWriter, r *http.Request) {
-		if r.Header.Get("Authorization") != "Bearer "+key {
-			t.Error("missing runner key")
+		if r.Header.Get(api.RunnerHeader) != named {
+			t.Errorf("%s = %q", api.RunnerHeader, r.Header.Get(api.RunnerHeader))
 		}
 		switch r.URL.Path {
 		case api.PathPrefix + api.PathStream:
@@ -107,7 +109,7 @@ func TestObservationAndTokenReplacement(t *testing.T) {
 			if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
 				t.Error(err)
 			}
-			statuses <- status{r.Header.Get(api.HostTokenHeader), v.Pressure}
+			statuses <- status{strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer "), v.Pressure}
 		case api.PathPrefix + api.PathUsage:
 			var v api.UsageReport
 			if err := json.NewDecoder(r.Body).Decode(&v); err != nil {
@@ -120,7 +122,7 @@ func TestObservationAndTokenReplacement(t *testing.T) {
 	})
 	_ = next(t, connected)
 	if s := next(t, statuses); s.token != token || s.pressure.Busy {
-		t.Fatal("initial pressure or host token is wrong")
+		t.Fatal("initial pressure or token is wrong")
 	}
 	const sample = `usage:
 - subscription: example
@@ -135,10 +137,10 @@ func TestObservationAndTokenReplacement(t *testing.T) {
 	// The usage timestamp is unchanged. A change only to the pressure
 	// timestamp must not cause another status report either.
 	replace(t, cfg.ReadingsFile, "pressure: {busy: true, observedAt: '2026-11-29T10:01:00Z'}\n"+sample)
-	const rotated = "rotated-host-token"
-	replace(t, cfg.HostTokenFile, rotated)
+	const rotated = "rotated-token"
+	replace(t, cfg.TokenFile, rotated)
 	if s := next(t, statuses); s.token != rotated || !s.pressure.Busy {
-		t.Fatal("host refresh lost pressure or used the old token")
+		t.Fatal("token refresh lost pressure or used the old token")
 	}
 	select {
 	case <-usage:
@@ -201,62 +203,66 @@ func TestReconnectPreservesSessionAndRetriesItsOutcome(t *testing.T) {
 	}
 }
 
-func TestHostTokenRefusalWaitsForRenewal(t *testing.T) {
-	var refusals atomic.Int32
-	thirdRefusal := make(chan struct{})
-	connected := make(chan struct{}, 1)
-	const renewed = "renewed-host-token"
-	cfg := testConfig(t, func(w http.ResponseWriter, r *http.Request) {
-		switch r.Header.Get(api.HostTokenHeader) {
-		case token:
-			w.Header().Set("Content-Type", "application/problem+json")
-			w.WriteHeader(http.StatusForbidden)
-			_, _ = io.WriteString(w, `{"reason":"host_token_invalid"}`)
-			if refusals.Add(1) == 3 {
-				close(thirdRefusal)
-			}
-		case renewed:
-			if r.URL.Path == api.PathPrefix+api.PathStream {
-				hello(w)
-				connected <- struct{}{}
-				<-r.Context().Done()
-			}
-		default:
-			t.Error("unexpected host token")
-		}
-	})
+func TestTokenRefusalWaitsForRenewal(t *testing.T) {
+	for _, reason := range []string{api.ReasonTokenInvalid, api.ReasonTokenExpired, api.ReasonNotRegistered} {
+		t.Run(reason, func(t *testing.T) {
+			var refusals atomic.Int32
+			thirdRefusal := make(chan struct{})
+			connected := make(chan struct{}, 1)
+			const renewed = "renewed-token"
+			cfg := testConfig(t, func(w http.ResponseWriter, r *http.Request) {
+				switch r.Header.Get("Authorization") {
+				case "Bearer " + token:
+					w.Header().Set("Content-Type", "application/problem+json")
+					w.WriteHeader(http.StatusForbidden)
+					_, _ = io.WriteString(w, `{"reason":"`+reason+`"}`)
+					if refusals.Add(1) == 3 {
+						close(thirdRefusal)
+					}
+				case "Bearer " + renewed:
+					if r.URL.Path == api.PathPrefix+api.PathStream {
+						hello(w)
+						connected <- struct{}{}
+						<-r.Context().Done()
+					}
+				default:
+					t.Error("unexpected token")
+				}
+			})
 
-	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	var logs bytes.Buffer
-	done := make(chan error, 1)
-	go func() {
-		done <- runner.Run(ctx, cfg, fake.New(time.Hour), slog.New(slog.NewTextHandler(&logs, nil)))
-	}()
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var logs bytes.Buffer
+			done := make(chan error, 1)
+			go func() {
+				done <- runner.Run(ctx, cfg, fake.New(time.Hour), slog.New(slog.NewTextHandler(&logs, nil)))
+			}()
 
-	next(t, thirdRefusal)
-	// The third refusal would wait one second without the file notification.
-	replace(t, cfg.HostTokenFile, renewed)
-	select {
-	case <-connected:
-	case err := <-done:
-		t.Fatalf("runner exited before reconnecting: %v", err)
-	case <-time.After(750 * time.Millisecond):
-		t.Fatal("renewing the host token did not wake the runner")
-	}
-	cancel()
-	if err := next(t, done); err != nil {
-		t.Fatal(err)
-	}
-	if got := refusals.Load(); got != 3 {
-		t.Fatalf("got %d refusals, want 3", got)
-	}
-	if s := logs.String(); strings.Count(s, "level=WARN") != 1 || !strings.Contains(s, api.ReasonHostTokenInvalid) || !strings.Contains(s, cfg.HostTokenFile) {
-		t.Fatalf("expected one warning naming the reason and token file, got %s", s)
+			next(t, thirdRefusal)
+			// The third refusal would wait one second without the file notification.
+			replace(t, cfg.TokenFile, renewed)
+			select {
+			case <-connected:
+			case err := <-done:
+				t.Fatalf("runner exited before reconnecting: %v", err)
+			case <-time.After(750 * time.Millisecond):
+				t.Fatal("renewing the token did not wake the runner")
+			}
+			cancel()
+			if err := next(t, done); err != nil {
+				t.Fatal(err)
+			}
+			if got := refusals.Load(); got != 3 {
+				t.Fatalf("got %d refusals, want 3", got)
+			}
+			if s := logs.String(); strings.Count(s, "level=WARN") != 1 || !strings.Contains(s, reason) || !strings.Contains(s, cfg.TokenFile) {
+				t.Fatalf("expected one warning naming the reason and token file, got %s", s)
+			}
+		})
 	}
 }
 
-func TestHostTokenRefusalKeepsSessionWithinLease(t *testing.T) {
+func TestTokenRefusalKeepsSessionWithinLease(t *testing.T) {
 	var reports atomic.Int32
 	accepted := make(chan struct{})
 	run(t, func(w http.ResponseWriter, r *http.Request) {
@@ -275,11 +281,11 @@ func TestHostTokenRefusalKeepsSessionWithinLease(t *testing.T) {
 				t.Errorf("session report %+v, %v", v, err)
 				return
 			}
-			// The host token stops verifying for two reports, then is renewed.
+			// The token expires for two reports, then is renewed.
 			if reports.Add(1) <= 2 {
 				w.Header().Set("Content-Type", "application/problem+json")
 				w.WriteHeader(http.StatusForbidden)
-				_, _ = io.WriteString(w, `{"reason":"host_token_invalid"}`)
+				_, _ = io.WriteString(w, `{"reason":"token_expired"}`)
 				return
 			}
 			select {
@@ -293,7 +299,7 @@ func TestHostTokenRefusalKeepsSessionWithinLease(t *testing.T) {
 }
 
 func TestOtherForbiddenResponsesStopRunner(t *testing.T) {
-	for _, body := range []string{`{"reason":"host_mismatch"}`, `{"detail":"host_token_invalid"}`, "Forbidden"} {
+	for _, body := range []string{`{"reason":"runner_mismatch"}`, `{"reason":"not_member"}`, `{"detail":"token_invalid"}`, "Forbidden"} {
 		t.Run(body, func(t *testing.T) {
 			cfg := testConfig(t, func(w http.ResponseWriter, _ *http.Request) {
 				w.WriteHeader(http.StatusForbidden)

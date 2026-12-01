@@ -3,9 +3,10 @@
 // Every caller presents a bearer JWT from the configured OIDC issuer whose
 // aud contains Beekeeper's client ID. A Verifier checks its signature,
 // issuer and audience; Classify says whether it is an organization's
-// principal or a person. A runner presents its key and its host's token. A
-// SubjectAccessReview says whether a person may use an organization's
-// namespace.
+// principal or a person. A runner presents its host's token, or its
+// projected ServiceAccount token for Beekeeper's audience, which a
+// TokenReview checks. A SubjectAccessReview says whether a person may use an
+// organization's namespace.
 package auth
 
 import (

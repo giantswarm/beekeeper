@@ -40,7 +40,7 @@ func (o *observations) publish(ctx context.Context, c client) error {
 	if next.Pressure == nil {
 		return errors.New("readingsFile requires a pressure observation")
 	}
-	token, err := ReadCredential(c.cfg.HostTokenFile)
+	token, err := ReadCredential(c.cfg.TokenFile)
 	if err != nil {
 		return err
 	}
@@ -72,7 +72,7 @@ func fileChanged(e fsnotify.Event, path string) bool {
 }
 
 func (c Config) inputEvent(e fsnotify.Event) bool {
-	return fileChanged(e, c.HostTokenFile) || fileChanged(e, c.ReadingsFile)
+	return fileChanged(e, c.TokenFile) || fileChanged(e, c.ReadingsFile)
 }
 
 func (c Config) watch() (*fsnotify.Watcher, error) {
@@ -80,7 +80,7 @@ func (c Config) watch() (*fsnotify.Watcher, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, dir := range []string{filepath.Dir(c.HostTokenFile), filepath.Dir(c.ReadingsFile)} {
+	for _, dir := range []string{filepath.Dir(c.TokenFile), filepath.Dir(c.ReadingsFile)} {
 		if err := w.Add(dir); err != nil {
 			_ = w.Close()
 			return nil, err

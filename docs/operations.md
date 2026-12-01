@@ -106,14 +106,22 @@ discovery and JWKS on the same issuer host.
     hold across leaders.
 - A leader that loses its Lease exits, and starts again as a candidate.
 
-## When a runner logs `host_token_invalid`
+## When a runner logs `token_invalid`, `token_expired` or `not_registered`
 
-This can happen when the issuer retires a signing key while the host is
-offline. The coordinator refuses the stream with HTTP 403 and sends no offers.
-The runner stays up, warns once and retries at intervals up to one minute.
-Write a fresh Beekeeper-audience ID token for the registered host to the
-`hostTokenFile` path in the warning. The file change wakes the runner
-immediately, so it can reconnect without a restart.
+The coordinator refuses the runner with HTTP 403 and sends no offers. The
+runner stays up, warns once and retries at intervals up to one minute.
+
+- `token_invalid` or `token_expired` on a local runner: the host's token in
+  the `tokenFile` of the warning lapsed, or the issuer retired its signing
+  key while the host was offline. Write a fresh Beekeeper-audience ID token
+  for the registered host to that file. The file change wakes the runner
+  immediately, so it can reconnect without a restart.
+- `token_invalid` on a cluster runner: the TokenReview refused its projected
+  token. Check that the volume's `audience` is `oidc.audience` and that the
+  ServiceAccount and Pod still exist.
+- `not_registered`: no runner of the configured `organization` and `name`
+  is registered, or a cluster runner's Runner is bound to another
+  ServiceAccount. Register it ([the runner API](runner-api.md#register-and-deregister)).
 
 ## How the coordinator works
 
@@ -143,7 +151,9 @@ Beekeeper's ServiceAccount needs:
   `update`, `patch` and `delete` on `runners`, `agenttasks`,
   `agentsessions` and `subscriptions` of `beekeeper.giantswarm.io`, and
   `get`, `update` and `patch` on their `/status`;
-- `create` on `subjectaccessreviews` of `authorization.k8s.io`;
+- `create` on `subjectaccessreviews` of `authorization.k8s.io`, to check
+  members and hosts, and on `tokenreviews` of `authentication.k8s.io`, to
+  authenticate cluster runners;
 - in its own namespace, `create` on `leases` of `coordination.k8s.io`,
   `get` and `update` on the release's Lease, and `create` and `patch` on core
   Events to record leader elections.

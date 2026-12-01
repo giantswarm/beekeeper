@@ -242,7 +242,7 @@ leaderElection: {namespace: election, name: runner-coordinator}
 	expectStatus(t, second.urls[cfg.Listen.Metrics]+"/metrics", http.StatusOK)
 	expectStatus(t, standby+runnerapi.PathPrefix+runnerapi.PathStream, http.StatusServiceUnavailable)
 
-	register := func(who string, want int) string {
+	register := func(who string, want int) {
 		t.Helper()
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, api+runnerapi.PathPrefix+runnerapi.PathRegister,
 			strings.NewReader(`{"organization":"example","name":"laptop","slots":1}`))
@@ -261,14 +261,13 @@ leaderElection: {namespace: election, name: runner-coordinator}
 		}
 		var registration runnerapi.RegisterResponse
 		if want == http.StatusCreated {
-			if err := json.NewDecoder(resp.Body).Decode(&registration); err != nil || registration.Key == "" {
-				t.Fatalf("expected a registration key, decode error %v", err)
+			if err := json.NewDecoder(resp.Body).Decode(&registration); err != nil || !registration.Created {
+				t.Fatalf("expected a new registration, decode error %v", err)
 			}
 		}
-		return registration.Key
 	}
 	register("bob@example.org", http.StatusForbidden)
-	key := register(alice, http.StatusCreated)
+	register(alice, http.StatusCreated)
 	t.Run("MCP lists the runner using the same issuer and keys", func(t *testing.T) {
 		before := issuerReads.Load()
 		req, err := http.NewRequestWithContext(ctx, http.MethodPost, api+"/mcp", strings.NewReader(
@@ -306,8 +305,8 @@ leaderElection: {namespace: election, name: runner-coordinator}
 		if err != nil {
 			t.Fatal(err)
 		}
-		req.Header.Set("Authorization", "Bearer "+key)
-		req.Header.Set(runnerapi.HostTokenHeader, iss.Person(alice, []string{members}, time.Now().Add(time.Hour)))
+		req.Header.Set("Authorization", "Bearer "+iss.Person(alice, []string{members}, time.Now().Add(time.Hour)))
+		req.Header.Set(runnerapi.RunnerHeader, "example/laptop")
 		resp, err := replicaHTTP.Do(req)
 		if err != nil {
 			t.Fatal(err)

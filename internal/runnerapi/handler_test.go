@@ -18,6 +18,7 @@ import (
 
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	clocktesting "k8s.io/utils/clock/testing"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -39,6 +40,10 @@ const (
 	bumblebee = "bumblebee"
 	atlas     = "atlas"
 	docker    = "docker"
+	laptop    = "laptop"
+	builder   = "builder"
+	// bumblebeeNS is bumblebee's namespace.
+	bumblebeeNS = "org-bumblebee"
 )
 
 var start = time.Date(2026, 11, 26, 12, 0, 0, 0, time.UTC)
@@ -58,13 +63,14 @@ func (allowAll) Review(context.Context, auth.Caller, string) (bool, string, erro
 }
 
 type env struct {
-	t   *testing.T
-	ctx context.Context
-	clk *clocktesting.FakeClock
-	iss *authtest.Issuer
-	m   *metrics.Metrics
-	c   *coordinator.Coordinator
-	srv *httptest.Server
+	t       *testing.T
+	ctx     context.Context
+	clk     *clocktesting.FakeClock
+	iss     *authtest.Issuer
+	reviews *authtest.TokenReviews
+	m       *metrics.Metrics
+	c       *coordinator.Coordinator
+	srv     *httptest.Server
 }
 
 func newEnv(t *testing.T) *env {
@@ -85,7 +91,7 @@ func newEnvConfig(t *testing.T, raw string) *env {
 	k8s := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(&v1alpha1.Runner{}, &v1alpha1.AgentTask{}, &v1alpha1.AgentSession{}, &v1alpha1.Subscription{}).
 		Build()
-	e := &env{t: t, ctx: context.Background(), clk: clocktesting.NewFakeClock(start), iss: authtest.NewIssuer()}
+	e := &env{t: t, ctx: context.Background(), clk: clocktesting.NewFakeClock(start), iss: authtest.NewIssuer(), reviews: authtest.NewTokenReviews()}
 	e.m = metrics.New(prometheus.NewRegistry())
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	e.c, err = coordinator.Start(e.ctx, coordinator.Options{
@@ -97,10 +103,11 @@ func newEnvConfig(t *testing.T, raw string) *env {
 	mux := http.NewServeMux()
 	runnerapi.New(runnerapi.Options{
 		Coordinator: func() *coordinator.Coordinator { return e.c },
-		Auth:        auth.NewAuthenticator(e.iss.Verifier(authtest.Audience, e.clk.Now), cfg, e.clk),
-		Clock:       e.clk,
-		Metrics:     e.m,
-		Log:         log,
+		Auth: auth.NewAuthenticator(e.iss.Verifier(authtest.Audience, e.clk.Now),
+			auth.NewTokenReviewer(e.reviews.Client(), authtest.Audience, e.clk), cfg, e.clk),
+		Clock:   e.clk,
+		Metrics: e.m,
+		Log:     log,
 	}).Mount(mux)
 	e.srv = httptest.NewServer(mux)
 	t.Cleanup(e.srv.Close)
@@ -114,8 +121,16 @@ func principal(org string) auth.Caller {
 	return auth.Caller{Kind: auth.KindPrincipal, Organization: org, Namespace: "org-" + org, Subject: "client:" + org + "-principal"}
 }
 
-// call sends a request and returns its status and body.
-func (e *env) call(method, path, bearer, hostToken string, body any) (int, []byte) {
+// serviceAccount returns a ServiceAccount's token the API authenticates.
+func (e *env) serviceAccount(namespace, name string) string {
+	token := authtest.ServiceAccountToken(namespace, name, e.clk.Now().Add(time.Hour))
+	e.reviews.Accept(token, "system:serviceaccount:"+namespace+":"+name)
+	return token
+}
+
+// call sends a request as the runner named org/name, if any, and returns
+// its status and body.
+func (e *env) call(method, path, bearer, runner string, body any) (int, []byte) {
 	e.t.Helper()
 	var r io.Reader
 	if body != nil {
@@ -132,8 +147,8 @@ func (e *env) call(method, path, bearer, hostToken string, body any) (int, []byt
 	if bearer != "" {
 		req.Header.Set("Authorization", "Bearer "+bearer)
 	}
-	if hostToken != "" {
-		req.Header.Set(api.HostTokenHeader, hostToken)
+	if runner != "" {
+		req.Header.Set(api.RunnerHeader, runner)
 	}
 	resp, err := e.srv.Client().Do(req)
 	if err != nil {
@@ -144,33 +159,43 @@ func (e *env) call(method, path, bearer, hostToken string, body any) (int, []byt
 	return resp.StatusCode, b
 }
 
-// runner is a runner registered over the API.
+// runner is a runner registered over the API, and how it authenticates.
 type runner struct {
-	e    *env
-	name string
-	key  string
-	host string
+	e         *env
+	org, name string
+	host      string
+	// token is the runner's bearer: its host's, or its ServiceAccount's.
+	token func() string
 }
 
-func (e *env) register(host, org, name string, slots int32, caps ...string) *runner {
-	e.t.Helper()
-	status, body := e.call(http.MethodPost, api.PathRegister, e.person(host), "", api.RegisterRequest{
+func (r *runner) header() string { return r.org + "/" + r.name }
+
+func offerOf(org, name string, slots int32, caps ...string) api.RegisterRequest {
+	return api.RegisterRequest{
 		Organization: org, Name: name, Slots: slots, Capabilities: caps,
 		Harnesses: []api.Harness{{Name: "claude", Subscription: "claude-" + org, Provider: "anthropic"}},
-	})
-	if status != http.StatusCreated {
-		e.t.Fatalf("register %s: %d %s", name, status, body)
 	}
+}
+
+// register registers a local runner, which authenticates as its host.
+func (e *env) register(host, org, name string, slots int32, caps ...string) *runner {
+	e.t.Helper()
+	e.mustRegister(e.person(host), offerOf(org, name, slots, caps...), http.StatusCreated)
+	return &runner{e: e, org: org, name: name, host: host, token: func() string { return e.person(host) }}
+}
+
+func (e *env) mustRegister(bearer string, req api.RegisterRequest, want int) {
+	e.t.Helper()
+	status, body := e.call(http.MethodPost, api.PathRegister, bearer, "", req)
 	var res api.RegisterResponse
-	if err := json.Unmarshal(body, &res); err != nil || res.Runner != name || res.Key == "" {
-		e.t.Fatalf("register %s: %s", name, body)
+	if status != want || json.Unmarshal(body, &res) != nil || res.Runner != req.Name || res.Created != (want == http.StatusCreated) {
+		e.t.Fatalf("register %s: %d %s", req.Name, status, body)
 	}
-	return &runner{e: e, name: name, key: res.Key, host: host}
 }
 
 func (r *runner) post(path string, body any) (int, []byte) {
 	r.e.t.Helper()
-	return r.e.call(http.MethodPost, path, r.key, r.e.person(r.host), body)
+	return r.e.call(http.MethodPost, path, r.token(), r.header(), body)
 }
 
 func (r *runner) mustPost(path string, body any) []byte {
@@ -207,8 +232,8 @@ func (r *runner) stream() *stream {
 	if err != nil {
 		r.e.t.Fatal(err)
 	}
-	req.Header.Set("Authorization", "Bearer "+r.key)
-	req.Header.Set(api.HostTokenHeader, r.e.person(r.host))
+	req.Header.Set("Authorization", "Bearer "+r.token())
+	req.Header.Set(api.RunnerHeader, r.header())
 	resp, err := r.e.srv.Client().Do(req)
 	if err != nil {
 		r.e.t.Fatal(err)
@@ -328,29 +353,40 @@ func TestADockerTaskWaitsForARunnerWithRoom(t *testing.T) {
 
 func TestRefusals(t *testing.T) {
 	e := newEnv(t)
-	r := e.register(alice, bumblebee, "laptop", 1)
-	gone := e.register(alice, bumblebee, "gone", 1)
+	e.register(alice, bumblebee, laptop, 1)
+	e.register(alice, bumblebee, "gone", 1)
 	if status, body := e.call(http.MethodPost, api.PathDeregister, e.person(alice), "", api.DeregisterRequest{Organization: bumblebee, Runner: "gone"}); status != http.StatusOK {
 		t.Fatalf("deregister: %d %s", status, body)
 	}
+	e.mustRegister(e.person(alice), cluster(bumblebee, builder, builder), http.StatusCreated)
+	builderToken := e.serviceAccount(bumblebeeNS, builder)
+	stranger := e.serviceAccount(bumblebeeNS, "stranger")
 	status := api.StatusReport{}
+	const laptopRunner = bumblebee + "/" + laptop
 	tests := []struct {
-		name, path, bearer, host string
-		body                     any
-		reason                   string
+		name, path, bearer, runner string
+		body                       any
+		reason                     string
 	}{
-		{"an anonymous call", api.PathStatus, "", e.person(alice), status, "anonymous"},
-		{"a wrong key", api.PathStatus, "d3Jvbmc", e.person(alice), status, "unknown_key"},
-		{"a deregistered runner's key", api.PathStatus, gone.key, e.person(alice), status, "unknown_key"},
-		{"another person's host token", api.PathStatus, r.key, e.person(bob), status, "host_mismatch"},
-		{"no host token", api.PathStatus, r.key, "", status, "host_token_missing"},
-		{"a host token of another issuer", api.PathStatus, r.key, authtest.NewIssuer().Person(alice, nil, start.Add(time.Hour)), status, "host_token_invalid"},
-		{"a principal's token as host token", api.PathStatus, r.key, e.iss.Principal("bumblebee-principal", start.Add(time.Hour)), status, "host_token_invalid"},
-		{"a person's token as runner key", api.PathStream, e.person(alice), e.person(alice), nil, "not_a_runner_key"},
-		{"an anonymous registration", api.PathRegister, "", "", api.RegisterRequest{Organization: bumblebee, Name: "x"}, "anonymous"},
-		{"an expired person's token", api.PathRegister, e.iss.Person(alice, nil, start.Add(-time.Second)), "", api.RegisterRequest{Organization: bumblebee, Name: "x"}, "token_expired"},
-		{"the principal registering", api.PathRegister, e.iss.Principal("bumblebee-principal", start.Add(time.Hour)), "", registration(bumblebee, "x"), ""},
-		{"a runner deregistering another", api.PathDeregister, r.key, e.person(alice), api.DeregisterRequest{Organization: bumblebee, Runner: "other"}, ""},
+		{"an anonymous call", api.PathStatus, "", laptopRunner, status, "anonymous"},
+		{"not a token", api.PathStatus, "d3Jvbmc", laptopRunner, status, api.ReasonTokenInvalid},
+		{"an expired host token", api.PathStatus, e.iss.Person(alice, nil, start), laptopRunner, status, api.ReasonTokenExpired},
+		{"a host token of another key", api.PathStatus, authtest.NewIssuer().Person(alice, nil, start.Add(time.Hour)), laptopRunner, status, api.ReasonTokenInvalid},
+		{"a principal's token", api.PathStatus, e.iss.Principal("bumblebee-principal", start.Add(time.Hour)), laptopRunner, status, api.ReasonTokenInvalid},
+		{"a ServiceAccount token the API doesn't know", api.PathStatus, authtest.ServiceAccountToken(bumblebeeNS, builder, start.Add(2*time.Hour)), bumblebee + "/" + builder, status, api.ReasonTokenInvalid},
+		{"a deregistered runner", api.PathStatus, e.person(alice), bumblebee + "/gone", status, api.ReasonNotRegistered},
+		{"an unknown organization", api.PathStream, e.person(alice), "nobody/laptop", nil, api.ReasonNotRegistered},
+		{"another person's token", api.PathStatus, e.person(bob), laptopRunner, status, api.ReasonRunnerMismatch},
+		{"the host's token for a runner bound to a ServiceAccount", api.PathStream, e.person(alice), bumblebee + "/" + builder, nil, api.ReasonRunnerMismatch},
+		{"a ServiceAccount for a runner bound to another", api.PathStream, stranger, bumblebee + "/" + builder, nil, api.ReasonRunnerMismatch},
+		{"a ServiceAccount for a local runner", api.PathStream, builderToken, laptopRunner, nil, api.ReasonRunnerMismatch},
+		{"an anonymous registration", api.PathRegister, "", "", registration(bumblebee, "x"), "anonymous"},
+		{"an expired person's registration", api.PathRegister, e.iss.Person(alice, nil, start.Add(-time.Second)), "", registration(bumblebee, "x"), api.ReasonTokenExpired},
+		{"the principal registering", api.PathRegister, e.iss.Principal("bumblebee-principal", start.Add(time.Hour)), "", registration(bumblebee, "x"), api.ReasonTokenInvalid},
+		{"a ServiceAccount registering a runner", api.PathRegister, stranger, "", registration(bumblebee, "x"), api.ReasonNotRegistered},
+		{"a ServiceAccount binding itself", api.PathRegister, stranger, "", cluster(bumblebee, builder, "stranger"), api.ReasonNotRegistered},
+		{"a ServiceAccount deregistering another runner", api.PathDeregister, builderToken, "", api.DeregisterRequest{Organization: bumblebee, Runner: laptop}, "not_its_runner"},
+		{"another person deregistering", api.PathDeregister, e.person(bob), "", api.DeregisterRequest{Organization: bumblebee, Runner: laptop}, "not_host"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -358,18 +394,25 @@ func TestRefusals(t *testing.T) {
 			if tt.path == api.PathStream {
 				method = http.MethodGet
 			}
-			before := testutil.ToFloat64(e.m.Refusals.WithLabelValues(api.PathPrefix+tt.path, tt.reason))
-			code, body := e.call(method, tt.path, tt.bearer, tt.host, tt.body)
-			if code != http.StatusForbidden {
-				t.Errorf("status = %d %s, want 403", code, body)
+			code, body := e.call(method, tt.path, tt.bearer, tt.runner, tt.body)
+			var problem struct {
+				Reason string `json:"reason"`
 			}
-			if tt.reason == "" {
-				return
-			}
-			if after := testutil.ToFloat64(e.m.Refusals.WithLabelValues(api.PathPrefix+tt.path, tt.reason)); after != before+1 {
-				t.Errorf("refusals{%s} = %v, want %v", tt.reason, after, before+1)
+			if err := json.Unmarshal(body, &problem); err != nil || code != http.StatusForbidden || problem.Reason != tt.reason {
+				t.Errorf("answer = %d %s, want 403 %s", code, body, tt.reason)
 			}
 		})
+	}
+	// The runner API counts the refusals of a credential, and the
+	// coordinator those of a call it refused.
+	if n := testutil.ToFloat64(e.m.Refusals.WithLabelValues(api.PathPrefix+api.PathStatus, api.ReasonRunnerMismatch)); n != 1 {
+		t.Errorf("refusals{%s} = %v, want 1", api.ReasonRunnerMismatch, n)
+	}
+	if n := testutil.ToFloat64(e.m.Refusals.WithLabelValues(coordinator.OpRegisterRunner, api.ReasonNotRegistered)); n != 2 {
+		t.Errorf("refusals{%s} = %v, want 2", api.ReasonNotRegistered, n)
+	}
+	if code, body := e.call(http.MethodPost, api.PathStatus, e.person(alice), laptop, status); code != http.StatusBadRequest {
+		t.Errorf("a runner header without the organization: %d %s", code, body)
 	}
 }
 
@@ -380,13 +423,13 @@ func TestUnverifiableHostTokenGetsNoOffer(t *testing.T) {
 	task := e.offer(atlas, "queued-task")
 
 	// The claims name the registered host, but the signing key is unknown.
-	unverifiable := authtest.NewIssuer().Person(alice, nil, start.Add(-time.Hour))
+	unverifiable := authtest.NewIssuer().Person(alice, nil, start.Add(time.Hour))
 	e.srv.Client().Timeout = 5 * time.Second // Bound the read if the refused stream opens.
-	status, body := e.call(http.MethodGet, api.PathStream, r.key, unverifiable, nil)
+	status, body := e.call(http.MethodGet, api.PathStream, unverifiable, r.header(), nil)
 	var problem struct {
 		Reason string `json:"reason"`
 	}
-	if err := json.Unmarshal(body, &problem); err != nil || status != http.StatusForbidden || problem.Reason != api.ReasonHostTokenInvalid {
+	if err := json.Unmarshal(body, &problem); err != nil || status != http.StatusForbidden || problem.Reason != api.ReasonTokenInvalid {
 		t.Fatalf("refused stream = %d %s", status, body)
 	}
 	if v := e.task(atlas, task); v.State != v1alpha1.TaskQueued || v.Runner != "" {
@@ -397,13 +440,74 @@ func TestUnverifiableHostTokenGetsNoOffer(t *testing.T) {
 	}
 }
 
+// cluster is a person's registration of a cluster runner bound to a
+// ServiceAccount.
+func cluster(org, name, sa string) api.RegisterRequest {
+	req := offerOf(org, name, 1)
+	req.Kind, req.ServiceAccount = v1alpha1.RunnerCluster, sa
+	return req
+}
+
+// TestAClusterRunnerRunsAsItsServiceAccount is the scenario: a member
+// registers a cluster runner bound to a ServiceAccount, and the runner, as
+// that ServiceAccount, sends its offer, takes a task and deregisters.
+func TestAClusterRunnerRunsAsItsServiceAccount(t *testing.T) {
+	e := newEnv(t)
+	e.mustRegister(e.person(alice), cluster(bumblebee, builder, builder), http.StatusCreated)
+	token := e.serviceAccount(bumblebeeNS, builder)
+	r := &runner{e: e, org: bumblebee, name: builder, host: alice, token: func() string { return token }}
+
+	e.mustRegister(token, offerOf(bumblebee, builder, 2, docker), http.StatusOK)
+	r.ready(bumblebee)
+	s := r.stream()
+	h := e.offer(bumblebee, "k", docker)
+	if m := s.next(); m.Type != api.MessageOffer || m.Offer.Task != h {
+		t.Fatalf("message = %+v", m)
+	}
+	r.mustPost(api.PathAnswer, api.Answer{Task: h, Accept: true})
+	if v := e.task(bumblebee, h); v.State != v1alpha1.TaskStarted || v.Runner != builder || v.Host != alice {
+		t.Fatalf("accepted: %+v", v)
+	}
+	// A TokenReview is kept for a minute.
+	before := e.reviews.Calls()
+	r.mustPost(api.PathSession, api.SessionReport{Task: h, Phase: v1alpha1.SessionRunning})
+	if after := e.reviews.Calls(); after != before {
+		t.Errorf("%d more TokenReviews within a minute", after-before)
+	}
+	r.mustPost(api.PathDeregister, api.DeregisterRequest{Organization: bumblebee, Runner: builder})
+	if v := e.task(bumblebee, h); v.State != v1alpha1.TaskLost || v.Reason != "runner deregistered" {
+		t.Errorf("task = %+v", v)
+	}
+}
+
+func TestTheReviewAPIDoesNotAnswer(t *testing.T) {
+	e := newEnv(t)
+	e.mustRegister(e.person(alice), cluster(bumblebee, builder, builder), http.StatusCreated)
+	token := e.serviceAccount(bumblebeeNS, builder)
+	e.reviews.Fail(apierrors.NewServiceUnavailable("the API is down"))
+	req, err := http.NewRequestWithContext(e.ctx, http.MethodGet, e.srv.URL+api.PathPrefix+api.PathStream, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set(api.RunnerHeader, bumblebee+"/builder")
+	resp, err := e.srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable || resp.Header.Get("Retry-After") == "" {
+		t.Errorf("stream: %d, Retry-After %q", resp.StatusCode, resp.Header.Get("Retry-After"))
+	}
+}
+
 func registration(org, name string) api.RegisterRequest {
 	return api.RegisterRequest{Organization: org, Name: name, Slots: 1}
 }
 
 func TestAnotherOrganizationsTaskIsOutOfReach(t *testing.T) {
 	e := newEnv(t)
-	mine := e.register(alice, bumblebee, "laptop", 1)
+	mine := e.register(alice, bumblebee, laptop, 1)
 	mine.ready(bumblebee)
 	mineStream := mine.stream()
 	theirs := e.register(bob, atlas, "atlas-laptop", 4)
@@ -422,7 +526,7 @@ func TestAnotherOrganizationsTaskIsOutOfReach(t *testing.T) {
 			t.Errorf("atlas's runner %s bumblebee's task: %d %s", path, status, b)
 		}
 	}
-	if status, _ := theirs.post(api.PathDeregister, api.DeregisterRequest{Organization: bumblebee, Runner: "laptop"}); status != http.StatusForbidden {
+	if status, _ := theirs.post(api.PathDeregister, api.DeregisterRequest{Organization: bumblebee, Runner: laptop}); status != http.StatusForbidden {
 		t.Errorf("atlas's runner deregistering bumblebee's: %d", status)
 	}
 	if status, _ := theirs.post(api.PathUsage, api.UsageReport{Subscription: "claude-bumblebee", ObservedAt: start, WeeklyResetsAt: start}); status != http.StatusForbidden {
@@ -437,7 +541,7 @@ func TestAnotherOrganizationsTaskIsOutOfReach(t *testing.T) {
 
 func TestAnIdleStreamOnlyPings(t *testing.T) {
 	e := newEnv(t)
-	r := e.register(alice, bumblebee, "laptop", 1)
+	r := e.register(alice, bumblebee, laptop, 1)
 	s := r.stream()
 	// The stream's ping ticker and the coordinator's one timer, at the host
 	// token's expiry.
@@ -466,7 +570,7 @@ func TestUnavailable(t *testing.T) {
 	var current atomic.Pointer[coordinator.Coordinator]
 	runnerapi.New(runnerapi.Options{
 		Coordinator: current.Load,
-		Auth:        auth.NewAuthenticator(downVerifier{}, cfg, clk),
+		Auth:        auth.NewAuthenticator(downVerifier{}, nil, cfg, clk),
 		Clock:       clk,
 		Metrics:     metrics.New(prometheus.NewRegistry()),
 		Log:         slog.New(slog.NewTextHandler(io.Discard, nil)),
@@ -474,10 +578,11 @@ func TestUnavailable(t *testing.T) {
 	srv := httptest.NewServer(mux)
 	defer srv.Close()
 
+	token := authtest.NewIssuer().Person(alice, nil, start.Add(time.Hour))
 	check := func(what string) {
 		t.Helper()
 		req, _ := http.NewRequest(http.MethodPost, srv.URL+api.PathPrefix+api.PathRegister, strings.NewReader("{}"))
-		req.Header.Set("Authorization", "Bearer a.b.c")
+		req.Header.Set("Authorization", "Bearer "+token)
 		resp, err := srv.Client().Do(req)
 		if err != nil {
 			t.Fatal(err)
@@ -502,7 +607,7 @@ func (downVerifier) Verify(context.Context, string) (*auth.Token, error) {
 
 func TestReportUsageOverHTTP(t *testing.T) {
 	e := newEnv(t)
-	r := e.register(alice, bumblebee, "laptop", 1, docker)
+	r := e.register(alice, bumblebee, laptop, 1, docker)
 	r.ready(bumblebee)
 	r.stream()
 	e.clk.Step(10 * time.Second)

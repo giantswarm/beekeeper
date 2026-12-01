@@ -1,10 +1,11 @@
 // Package runnerapi holds the wire types of Beekeeper's runner API, which a
 // runner speaks to Beekeeper over HTTP and JSON under /runner/v1.
 //
-// A runner authenticates every request with its key, `Authorization: Bearer
-// <runner key>`, and its host's current OIDC token in HostTokenHeader. It
-// holds one stream open (GET /stream), on which Beekeeper sends one Message
-// per line, and answers offers and reports with POSTs.
+// A runner authenticates every request with one bearer, `Authorization:
+// Bearer <token>`: its host's own OIDC ID token, or its projected
+// ServiceAccount token for Beekeeper's audience. It names itself in
+// RunnerHeader. It holds one stream open (GET /stream), on which Beekeeper
+// sends one Message per line, and answers offers and reports with POSTs.
 package runnerapi
 
 import (
@@ -28,11 +29,27 @@ const (
 	PathUsage      = "/usage"
 )
 
-// HostTokenHeader carries the host's OIDC ID token on every runner request.
-const HostTokenHeader = "X-Beekeeper-Host-Token" // #nosec G101 -- a header's name, not a credential.
+// RunnerHeader names the runner a request is for, as
+// `<organization>/<name>`, on every endpoint but PathRegister and
+// PathDeregister, whose bodies name it.
+const RunnerHeader = "Beekeeper-Runner"
 
-// ReasonHostTokenInvalid identifies a 403 when the host token fails verification or classification.
-const ReasonHostTokenInvalid = "host_token_invalid"
+// The reasons of a 403 about a runner's credential or registration. A
+// runner waits and tries again after the first three: a new token or a
+// registration ends them.
+const (
+	// ReasonTokenInvalid is a bearer that doesn't verify, or isn't a
+	// person's or a ServiceAccount's.
+	ReasonTokenInvalid = "token_invalid"
+	// ReasonTokenExpired is a person's token past its expiry.
+	ReasonTokenExpired = "token_expired" // #nosec G101 -- a reason, not a credential.
+	// ReasonNotRegistered is a runner that isn't registered, or isn't bound
+	// to the ServiceAccount that calls.
+	ReasonNotRegistered = "not_registered"
+	// ReasonRunnerMismatch is a credential that isn't the named runner's:
+	// another person's token, or another ServiceAccount.
+	ReasonRunnerMismatch = "runner_mismatch"
+)
 
 // StreamContentType is the stream's content type: one JSON Message per line.
 const StreamContentType = "application/x-ndjson"
@@ -49,9 +66,12 @@ type Harness struct {
 	Provider string `json:"provider,omitempty"`
 }
 
-// RegisterRequest registers a runner. The caller is a member of the
-// organization, with their own token, and becomes the runner's host. The
-// installation comes from Beekeeper's configuration.
+// RegisterRequest registers a runner, or updates the registered one. A member
+// of the organization, with their own token, creates or updates their
+// runner and becomes its host. A cluster runner's ServiceAccount updates
+// only the offer of the runner bound to it: slots, focus, purposes,
+// harnesses, capabilities and limits. The installation comes from
+// Beekeeper's configuration.
 type RegisterRequest struct {
 	Organization string                  `json:"organization"`
 	Name         string                  `json:"name"`
@@ -62,20 +82,20 @@ type RegisterRequest struct {
 	Harnesses    []Harness               `json:"harnesses,omitempty"`
 	Capabilities []string                `json:"capabilities,omitempty"`
 	Limits       v1alpha1.PressureLimits `json:"limits,omitempty"`
-	// Replace rotates the key of the host's runner of the same name.
-	// Without it, a runner of that name is a conflict.
-	Replace bool `json:"replace,omitempty"`
+	// ServiceAccount binds a cluster runner to the ServiceAccount, in the
+	// organization's namespace, it authenticates as. Only with kind cluster.
+	ServiceAccount string `json:"serviceAccount,omitempty"`
 }
 
-// RegisterResponse is a registered runner and its key. The key is shown
-// once: Beekeeper keeps only its hash.
+// RegisterResponse is the registered runner, and whether registering
+// created it.
 type RegisterResponse struct {
-	Runner string `json:"runner"`
-	Key    string `json:"key"`
+	Runner  string `json:"runner"`
+	Created bool   `json:"created"`
 }
 
 // DeregisterRequest deregisters a runner. Its host may, with their own
-// token, and so may the runner, with its key.
+// token, and so may the runner itself.
 type DeregisterRequest struct {
 	Organization string `json:"organization"`
 	Runner       string `json:"runner"`
@@ -155,7 +175,8 @@ type AnswerResponse struct {
 }
 
 // StatusReport is the runner's pressure, sent whenever it changes. Any
-// request also refreshes the host token Beekeeper keeps.
+// request of a runner that authenticates as its host also refreshes the
+// host token Beekeeper keeps.
 type StatusReport struct {
 	Pressure v1alpha1.Pressure `json:"pressure"`
 }

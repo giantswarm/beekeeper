@@ -1,8 +1,8 @@
 // Package runnerapi serves Beekeeper's runner API under /runner/v1: a
 // member registers and deregisters runners with their own token, and a
-// runner, with its key and its host's token, holds its stream open, answers
-// offers and reports its pressure, sessions and subscription usage. The
-// wire types are in pkg/runnerapi.
+// runner, as its host or as its ServiceAccount, sends its offer, holds its
+// stream open, answers offers and reports its pressure, sessions and
+// subscription usage. The wire types are in pkg/runnerapi.
 //
 // Every refusal is a 403, counted and logged as [AUDIT]. A process that
 // isn't the leader, or an issuer that doesn't answer, is a 503 with
@@ -10,7 +10,6 @@
 package runnerapi
 
 import (
-	"context"
 	"encoding/json"
 	"errors"
 	"log/slog"
@@ -102,94 +101,85 @@ func bearer(r *http.Request) string {
 	return strings.TrimSpace(v)
 }
 
-// person authenticates a person's own token.
-func (h *Handler) person(w http.ResponseWriter, r *http.Request) (auth.Caller, bool) {
+// credential authenticates a runner's bearer: a person's own token or a
+// ServiceAccount's.
+func (h *Handler) credential(w http.ResponseWriter, r *http.Request) (auth.Credential, bool) {
 	raw := bearer(r)
 	if raw == "" {
 		h.refuse(w, r, "anonymous", errors.New("no bearer token"))
-		return auth.Caller{}, false
+		return auth.Credential{}, false
 	}
-	caller, err := h.o.Auth.Caller(r.Context(), raw)
+	cred, err := h.o.Auth.Runner(r.Context(), raw)
 	switch {
 	case errors.Is(err, auth.ErrIssuerUnavailable):
 		h.o.Log.Error("the token issuer is unavailable", "error", err)
 		unavailable(w, "the token issuer is unavailable")
-		return auth.Caller{}, false
+		return auth.Credential{}, false
 	case errors.Is(err, auth.ErrExpiredToken):
-		h.refuse(w, r, "token_expired", err)
-		return auth.Caller{}, false
+		h.refuse(w, r, runnerapi.ReasonTokenExpired, err)
+		return auth.Credential{}, false
+	case errors.Is(err, auth.ErrInvalidToken):
+		h.refuse(w, r, runnerapi.ReasonTokenInvalid, err)
+		return auth.Credential{}, false
 	case err != nil:
-		h.refuse(w, r, "token_invalid", err)
-		return auth.Caller{}, false
+		h.fail(w, r, err)
+		return auth.Credential{}, false
 	}
-	return caller, true
+	return cred, true
 }
 
-// runner authenticates a runner's key and its host's token.
+// runner authenticates a runner's bearer as the runner RunnerHeader names.
 func (h *Handler) runner(w http.ResponseWriter, r *http.Request, c *coordinator.Coordinator) (coordinator.RunnerRef, bool) {
-	key := bearer(r)
-	switch {
-	case key == "":
-		h.refuse(w, r, "anonymous", errors.New("no runner key"))
-		return coordinator.RunnerRef{}, false
-	case auth.IsJWT(key):
-		h.refuse(w, r, "not_a_runner_key", errors.New("the bearer is a token, not a runner key"))
+	cred, ok := h.credential(w, r)
+	if !ok {
 		return coordinator.RunnerRef{}, false
 	}
-	raw := r.Header.Get(runnerapi.HostTokenHeader)
-	if raw == "" {
-		h.refuse(w, r, "host_token_missing", errors.New("no "+runnerapi.HostTokenHeader))
+	org, name, ok := strings.Cut(r.Header.Get(runnerapi.RunnerHeader), "/")
+	if !ok || org == "" || name == "" || strings.Contains(name, "/") {
+		httpx.WriteProblem(w, httpx.Problem{Status: http.StatusBadRequest, Detail: runnerapi.RunnerHeader + " must be <organization>/<name>"})
 		return coordinator.RunnerRef{}, false
 	}
-	host, err := h.o.Auth.Host(r.Context(), raw)
-	switch {
-	case errors.Is(err, auth.ErrIssuerUnavailable):
-		h.o.Log.Error("the token issuer is unavailable", "error", err)
-		unavailable(w, "the token issuer is unavailable")
-		return coordinator.RunnerRef{}, false
-	case err != nil:
-		h.refuse(w, r, runnerapi.ReasonHostTokenInvalid, err)
-		return coordinator.RunnerRef{}, false
-	}
-	ref, err := c.AuthenticateRunner(r.Context(), auth.HashRunnerKey(key), host)
-	switch {
-	case errors.Is(err, coordinator.ErrUnauthenticated):
-		h.refuse(w, r, "unknown_key", err)
-		return coordinator.RunnerRef{}, false
-	case errors.Is(err, coordinator.ErrForbidden):
-		h.refuse(w, r, "host_mismatch", err)
-		return coordinator.RunnerRef{}, false
-	case err != nil:
+	ref, err := c.AuthenticateRunner(r.Context(), cred, org, name)
+	if err != nil {
 		h.fail(w, r, err)
 		return coordinator.RunnerRef{}, false
 	}
 	return ref, true
 }
 
-// fail answers a coordinator's error. Refusals it made are counted there.
+// fail answers a coordinator's error. Refusals it made are counted there;
+// a credential that doesn't authenticate as the runner is counted here.
 func (h *Handler) fail(w http.ResponseWriter, r *http.Request, err error) {
-	status := http.StatusInternalServerError
-	detail := err.Error()
+	var refusal *coordinator.Refusal
+	refused := errors.As(err, &refusal)
+	p := httpx.Problem{Status: http.StatusInternalServerError, Detail: err.Error()}
 	switch {
-	case errors.Is(err, coordinator.ErrInvalid):
-		status = http.StatusBadRequest
-	case errors.Is(err, coordinator.ErrForbidden):
-		status = http.StatusForbidden
 	case errors.Is(err, coordinator.ErrUnauthenticated):
-		h.refuse(w, r, "unknown_key", err)
+		reason := "unauthenticated"
+		if refused {
+			reason = refusal.Reason
+		}
+		h.refuse(w, r, reason, err)
 		return
+	case errors.Is(err, coordinator.ErrInvalid):
+		p.Status = http.StatusBadRequest
+	case errors.Is(err, coordinator.ErrForbidden):
+		p.Status = http.StatusForbidden
+		if refused {
+			p.Extensions = map[string]any{"reason": refusal.Reason}
+		}
 	case errors.Is(err, coordinator.ErrNotFound):
-		status = http.StatusNotFound
+		p.Status = http.StatusNotFound
 	case errors.Is(err, coordinator.ErrConflict):
-		status = http.StatusConflict
+		p.Status = http.StatusConflict
 	case errors.Is(err, coordinator.ErrUnavailable):
-		unavailable(w, detail)
+		unavailable(w, p.Detail)
 		return
 	default:
 		h.o.Log.Error("request failed", "path", r.URL.Path, "error", err)
-		detail = "internal error"
+		p.Detail = "internal error"
 	}
-	httpx.WriteProblem(w, httpx.Problem{Status: status, Detail: detail})
+	httpx.WriteProblem(w, p)
 }
 
 func decode(w http.ResponseWriter, r *http.Request, v any) bool {
@@ -211,7 +201,7 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	caller, ok := h.person(w, r)
+	cred, ok := h.credential(w, r)
 	if !ok {
 		return
 	}
@@ -219,12 +209,16 @@ func (h *Handler) register(w http.ResponseWriter, r *http.Request) {
 	if !decode(w, r, &req) {
 		return
 	}
-	res, err := c.Register(r.Context(), caller, req)
+	res, err := c.Register(r.Context(), cred.Caller, req)
 	if err != nil {
 		h.fail(w, r, err)
 		return
 	}
-	reply(w, http.StatusCreated, res)
+	status := http.StatusOK
+	if res.Created {
+		status = http.StatusCreated
+	}
+	reply(w, status, res)
 }
 
 func (h *Handler) deregister(w http.ResponseWriter, r *http.Request) {
@@ -232,25 +226,15 @@ func (h *Handler) deregister(w http.ResponseWriter, r *http.Request) {
 	if c == nil {
 		return
 	}
-	var deregister func(ctx context.Context, org, name string) error
-	if auth.IsJWT(bearer(r)) {
-		caller, ok := h.person(w, r)
-		if !ok {
-			return
-		}
-		deregister = func(ctx context.Context, org, name string) error { return c.Deregister(ctx, caller, org, name) }
-	} else {
-		ref, ok := h.runner(w, r, c)
-		if !ok {
-			return
-		}
-		deregister = func(ctx context.Context, org, name string) error { return c.DeregisterRunner(ctx, ref, org, name) }
+	cred, ok := h.credential(w, r)
+	if !ok {
+		return
 	}
 	var req runnerapi.DeregisterRequest
 	if !decode(w, r, &req) {
 		return
 	}
-	if err := deregister(r.Context(), req.Organization, req.Runner); err != nil {
+	if err := c.Deregister(r.Context(), cred.Caller, req.Organization, req.Runner); err != nil {
 		h.fail(w, r, err)
 		return
 	}

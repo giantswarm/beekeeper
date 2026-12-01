@@ -18,8 +18,9 @@ func TestLocalExecutorFactory(t *testing.T) {
 	}
 	path := filepath.Join(dir, "runner.yaml")
 	config := fmt.Sprintf(`serverURL: https://beekeeper.example.org
-keyFile: key
-hostTokenFile: host.token
+organization: example
+name: laptop
+tokenFile: beekeeper.token
 readingsFile: readings.yaml
 contextFiles: {example: brief.json}
 executorConfig:
