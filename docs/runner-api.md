@@ -58,17 +58,19 @@ Terms:
   ServiceAccount. Keep the token file readable only by the host.
 - The **host check** runs before every offer, and when an offer is
   accepted, and records its result in the runner's `status.hostAccess`. A
-  runner whose host is refused gets no offer, but keeps reporting its
-  sessions.
+  runner whose host the SubjectAccessReview refuses gets no offer, but
+  keeps reporting its sessions.
   - For a local runner, Beekeeper keeps the newest host token the runner
     presented. The kept token must be unexpired, and a SubjectAccessReview
     of its username and groups must allow the host. A newer token for a
-    refused host checks the host again at once.
+    refused host checks the host again at once. A local runner whose host
+    token expired is refused on every endpoint, its session reports
+    included, until it presents a new one.
   - A cluster runner holds no person's token, and Beekeeper keeps none for
     it. Its host check is the SubjectAccessReview of `spec.host` and
     `spec.hostGroups`: the host's identity as of their last registration
-    of the runner. A refused host is checked again when the host registers
-    the runner again.
+    of the runner. Beekeeper checks a refused host again every minute, and
+    at once when the host registers the runner again.
 - A cluster runner's sessions run as its host too. Sessions that act as
   the host from a cluster need a delegation of the host's identity from the
   identity provider, an RFC 8693 token exchange, which Beekeeper does not

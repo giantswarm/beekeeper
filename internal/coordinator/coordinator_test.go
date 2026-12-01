@@ -295,32 +295,70 @@ func TestClusterRunner(t *testing.T) {
 	}
 }
 
-func TestARefusedClusterRunnerHostIsCheckedWhenRegisteredAgain(t *testing.T) {
-	e := newEnv(t)
+// refusedClusterRunner is a ready cluster runner whose host, alice, a
+// SubjectAccessReview refused before it got the queued task's offer.
+func refusedClusterRunner(e *env) (*runner, string) {
+	e.t.Helper()
 	if _, err := e.c.Register(e.ctx, person(alice), registration(bumblebee, "builder", cluster("builder"))); err != nil {
-		t.Fatal(err)
+		e.t.Fatal(err)
 	}
 	ref, err := e.c.AuthenticateRunner(e.ctx, auth.Credential{Caller: serviceAccount(bumblebeeNS, "builder")}, bumblebee, "builder")
 	if err != nil {
-		t.Fatal(err)
+		e.t.Fatal(err)
 	}
 	r := e.ready(&runner{ref: ref})
 	e.access.deny(alice, "alice left bumblebee")
 	h := e.offer(bumblebee, "k").Handle
 	if got := offers(drain(r.conn)); len(got) != 0 {
-		t.Fatalf("offers to a refused host = %v", got)
+		e.t.Fatalf("offers to a refused host = %v", got)
 	}
+	return r, h
+}
+
+func TestARefusedClusterRunnerHostIsCheckedAgainEveryMinute(t *testing.T) {
+	e := newEnv(t)
+	r, h := refusedClusterRunner(e)
 	e.access.allow(alice)
-	e.step(time.Hour)
-	e.usage(r, claude1, 10)
+	e.step(time.Minute - time.Second)
 	if got := offers(drain(r.conn)); len(got) != 0 {
-		t.Fatalf("a refused cluster runner's host was checked again without registering: %v", got)
+		t.Fatalf("offers before the host is checked again = %v", got)
 	}
+	var stored v1alpha1.Runner
+	e.stored(bumblebeeNS, "builder", &stored)
+	if ha := stored.Status.HostAccess; ha == nil || ha.Allowed || ha.Reason != "alice left bumblebee" {
+		t.Errorf("hostAccess while refused = %+v", ha)
+	}
+	e.step(time.Second)
+	if got := offers(drain(r.conn)); len(got) != 1 || got[0] != h {
+		t.Fatalf("offers once the host is checked again = %v", got)
+	}
+	e.stored(bumblebeeNS, "builder", &stored)
+	if ha := stored.Status.HostAccess; ha == nil || !ha.Allowed {
+		t.Errorf("hostAccess once allowed = %+v", ha)
+	}
+}
+
+func TestARefusedClusterRunnerHostIsCheckedWhenRegisteredAgain(t *testing.T) {
+	e := newEnv(t)
+	r, h := refusedClusterRunner(e)
+	e.access.allow(alice)
 	if _, err := e.c.Register(e.ctx, person(alice), registration(bumblebee, "builder", cluster("builder"))); err != nil {
 		t.Fatal(err)
 	}
 	if got := offers(drain(r.conn)); len(got) != 1 || got[0] != h {
 		t.Errorf("offers after the host registered again = %v", got)
+	}
+}
+
+func TestANewLeaderChecksARefusedClusterRunnerHost(t *testing.T) {
+	e := newEnv(t)
+	refusedClusterRunner(e)
+	e.access.allow(alice)
+	e.restart()
+	var stored v1alpha1.Runner
+	e.stored(bumblebeeNS, "builder", &stored)
+	if ha := stored.Status.HostAccess; ha == nil || !ha.Allowed {
+		t.Errorf("hostAccess after a new leader started = %+v", ha)
 	}
 }
 

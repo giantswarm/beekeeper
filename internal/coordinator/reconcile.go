@@ -101,8 +101,19 @@ func (c *Coordinator) checkHost(ctx context.Context, r *runner, now time.Time) b
 		c.recordAccess(ctx, r, *c.liveAccess(r, now))
 		return false
 	}
+	r.recheckAt = time.Time{}
+	if !ok && r.obj.Spec.ServiceAccount != "" {
+		r.recheckAt = now.Add(hostRecheck)
+	}
 	c.recordAccess(ctx, r, v1alpha1.HostAccess{Allowed: ok, Reason: reason, CheckedAt: *timePtr(now)})
 	return ok
+}
+
+// recheck reports whether the refused host of a runner bound to a
+// ServiceAccount is due to be checked again. A new leader checks it at once.
+func recheck(r *runner, now time.Time) bool {
+	ha := r.obj.Status.HostAccess
+	return r.obj.Spec.ServiceAccount != "" && ha != nil && !ha.Allowed && r.accessRetryAt.IsZero() && !now.Before(r.recheckAt)
 }
 
 // recordAccess writes a host check whose result changed.
@@ -261,7 +272,8 @@ func cancelReason(t *v1alpha1.AgentTask) string {
 
 // checkHosts records that a runner's host token expired, so its status says
 // why it gets no offer, and checks a refused host again once a failed check
-// is due to be retried.
+// is due to be retried. The refused host of a runner bound to a
+// ServiceAccount is checked again every hostRecheck.
 func (c *Coordinator) checkHosts(ctx context.Context, now time.Time) {
 	for _, r := range c.runners {
 		switch {
@@ -272,6 +284,8 @@ func (c *Coordinator) checkHosts(ctx context.Context, now time.Time) {
 			if ha := r.obj.Status.HostAccess; ha != nil && !ha.Allowed {
 				c.checkHost(ctx, r, now)
 			}
+		case recheck(r, now):
+			c.checkHost(ctx, r, now)
 		}
 	}
 }
@@ -374,6 +388,9 @@ func (c *Coordinator) next(now time.Time) time.Time {
 			at(r.host.Expiry)
 		}
 		at(r.accessRetryAt)
+		if recheck(r, r.recheckAt) {
+			at(r.recheckAt)
+		}
 	}
 	if queued {
 		// A reading going stale or a window starting again changes pace.

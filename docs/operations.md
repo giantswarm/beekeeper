@@ -135,7 +135,8 @@ runner stays up, warns once and retries at intervals up to one minute.
 - One timer wakes it at the next instant a decision can change: an offer's
   answer window, a heartbeat lease, the end of an affinity wait or a decline
   backoff, a deadline, a reading going stale or a usage window starting
-  again, a host token expiring, a retried check, or retention. Nothing polls.
+  again, a host token expiring, a retried check, a cluster runner's refused
+  host to check again (every minute), or retention. Nothing polls.
   An idle coordinator does no work, and an idle stream only pings every
   25 s.
 - A write that fails is retried 5 s later. A resource deleted outside

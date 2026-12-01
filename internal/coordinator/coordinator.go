@@ -8,7 +8,8 @@
 // runner's stream. One timer wakes it at the next instant a decision can
 // change on its own: an offer's answer window, a heartbeat lease, the end
 // of an affinity wait or a decline backoff, a deadline, a reading going
-// stale, a host token expiring, or retention. Nothing polls.
+// stale, a host token expiring, a refused host to check again, or
+// retention. Nothing polls.
 //
 // Its Go API is what the MCP tools and the runner API call. Every call says
 // who calls; the coordinator checks it, so no transport can forget to.
@@ -49,6 +50,9 @@ const (
 	// retryAfter is when the coordinator tries again after a failed write
 	// or access check.
 	retryAfter = 5 * time.Second
+	// hostRecheck is how often the refused host of a runner bound to a
+	// ServiceAccount is checked again: no token renewal checks it.
+	hostRecheck = time.Minute
 	// wakeTimeout bounds the writes of one timer wake.
 	wakeTimeout = 30 * time.Second
 	// streamBuffer is how many messages wait for a runner's stream before
@@ -105,6 +109,9 @@ type runner struct {
 	lastSeen time.Time // latest authenticated request, including session heartbeats
 	// accessRetryAt is when to check the host again after a check failed.
 	accessRetryAt time.Time
+	// recheckAt is when to check the refused host of a runner bound to a
+	// ServiceAccount again.
+	recheckAt time.Time
 }
 
 // Coordinator is the leader's live state.

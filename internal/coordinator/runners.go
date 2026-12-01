@@ -189,7 +189,7 @@ func (c *Coordinator) update(ctx context.Context, r *runner, caller auth.Caller,
 	rebound := r.obj.Spec.ServiceAccount != spec.ServiceAccount
 	r.obj = updated
 	if rebound {
-		r.host, r.accessRetryAt = nil, time.Time{}
+		r.host, r.accessRetryAt, r.recheckAt = nil, time.Time{}, time.Time{}
 		if r.conn != nil {
 			r.conn.close()
 			r.conn = nil

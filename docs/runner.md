@@ -63,7 +63,8 @@ runners. As its ServiceAccount, it may update its own offer with
 
 A cluster runner holds no person's token. Its host check uses the host's
 identity as of their last registration of the runner, so the host registers
-it again after their groups change.
+it again after their groups change. A refused host is checked again every
+minute.
 
 ## Executors
 
