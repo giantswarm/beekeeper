@@ -1,5 +1,5 @@
-// beekeeper keeps an organization's agents working: runs offer it agent
-// tasks, and it places each on a runner that may and can run it.
+// beekeeper keeps an organization's agents working: muster Workflows offer
+// it agent tasks, and it places each on a runner that may and can run it.
 //
 //	beekeeper serve --config <file>    the coordinator and the runner API
 //	beekeeper runner --config <file>   run sessions on this host

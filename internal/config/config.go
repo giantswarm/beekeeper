@@ -80,7 +80,7 @@ type Organization struct {
 	// Namespace holds the organization's runners, tasks, sessions and
 	// subscriptions.
 	Namespace string `json:"namespace"`
-	// Principal is the organization's own identity, as which its runs
+	// Principal is the organization's own identity, as which its workflows
 	// offer and cancel tasks.
 	Principal Principal `json:"principal"`
 }

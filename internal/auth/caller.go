@@ -18,7 +18,7 @@ import (
 type Kind string
 
 const (
-	// KindPrincipal is an organization's own identity, as which its runs
+	// KindPrincipal is an organization's own identity, as which its workflows
 	// offer and cancel tasks. It never starts a session.
 	KindPrincipal Kind = "principal"
 	// KindPerson is a person, such as a runner's host.

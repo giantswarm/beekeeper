@@ -24,13 +24,13 @@ const (
 	TaskFailed TaskPhase = "Failed"
 	// TaskLost lost its session: the heartbeat lease expired.
 	TaskLost TaskPhase = "Lost"
-	// TaskCanceled was canceled by the run, and its session, if one
-	// started, was stopped.
+	// TaskCanceled was canceled by the workflow that offered it, and its
+	// session, if one started, was stopped.
 	TaskCanceled TaskPhase = "Canceled"
 )
 
 // Ended reports whether the phase is an outcome. An ended task never changes
-// phase again; a retry is a new task, which the run offers.
+// phase again; a retry is a new task, which the workflow offers.
 func (p TaskPhase) Ended() bool {
 	switch p {
 	case TaskSucceeded, TaskFailed, TaskLost, TaskCanceled:
@@ -77,9 +77,9 @@ type TaskPreferences struct {
 	Capabilities []string `json:"capabilities,omitempty"`
 }
 
-// AgentTaskSpec is what a run offered.
+// AgentTaskSpec is what a workflow offered.
 type AgentTaskSpec struct {
-	// Key is the run's idempotency key. Offering the same key again returns
+	// Key is the offer's idempotency key. Offering the same key again returns
 	// the same task.
 	// +kubebuilder:validation:MinLength=1
 	Key string `json:"key"`
@@ -88,7 +88,7 @@ type AgentTaskSpec struct {
 	Kind string `json:"kind"`
 	// Class orders the task for placement.
 	Class TaskClass `json:"class"`
-	// Priority is the run's priority, lower first, as a board's priority
+	// Priority is the task's priority, lower first, as a board's priority
 	// field orders its options. Unset sorts after every set priority.
 	// +optional
 	Priority *int32 `json:"priority,omitempty"`
@@ -120,7 +120,7 @@ type AgentTaskSpec struct {
 	// then fails.
 	// +optional
 	Deadline *metav1.Time `json:"deadline,omitempty"`
-	// Inputs are further arguments for the session, as the run passed them.
+	// Inputs are further arguments for the session, as the workflow passed them.
 	// +optional
 	// +kubebuilder:pruning:PreserveUnknownFields
 	// +kubebuilder:validation:Schemaless
@@ -205,12 +205,12 @@ type AgentTaskStatus struct {
 	// Reservation is the headroom held on the session's subscription.
 	// +optional
 	Reservation *Reservation `json:"reservation,omitempty"`
-	// CancelRequestedAt is when the run asked to cancel the task. A started
+	// CancelRequestedAt is when the workflow asked to cancel the task. A started
 	// session is canceled once its runner confirms; a task whose runner
 	// never confirms ends Canceled, not Lost, when its lease expires.
 	// +optional
 	CancelRequestedAt *metav1.Time `json:"cancelRequestedAt,omitempty"`
-	// CancelReason is the reason the run gave for the cancel.
+	// CancelReason is the reason the workflow gave for the cancel.
 	// +optional
 	CancelReason string `json:"cancelReason,omitempty"`
 	// Declines are the runners' refusals, the latest per runner.
@@ -220,9 +220,9 @@ type AgentTaskStatus struct {
 	Declines []Decline `json:"declines,omitempty"`
 }
 
-// AgentTask is a piece of agent work a run offered, such as "implement issue
+// AgentTask is a piece of agent work a workflow offered, such as "implement issue
 // X in repo Y with this context". Beekeeper places it on a runner of the
-// task's organization, and the run follows its status.
+// task's organization, and the workflow follows its status.
 //
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status

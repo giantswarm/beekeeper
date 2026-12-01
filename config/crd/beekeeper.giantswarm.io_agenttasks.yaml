@@ -43,9 +43,9 @@ spec:
     schema:
       openAPIV3Schema:
         description: |-
-          AgentTask is a piece of agent work a run offered, such as "implement issue
+          AgentTask is a piece of agent work a workflow offered, such as "implement issue
           X in repo Y with this context". Beekeeper places it on a runner of the
-          task's organization, and the run follows its status.
+          task's organization, and the workflow follows its status.
         properties:
           apiVersion:
             description: |-
@@ -65,7 +65,7 @@ spec:
           metadata:
             type: object
           spec:
-            description: AgentTaskSpec is what a run offered.
+            description: AgentTaskSpec is what a workflow offered.
             properties:
               branch:
                 description: Branch is the branch the session works on.
@@ -100,11 +100,11 @@ spec:
                 type: object
               inputs:
                 description: Inputs are further arguments for the session, as the
-                  run passed them.
+                  workflow passed them.
                 x-kubernetes-preserve-unknown-fields: true
               key:
                 description: |-
-                  Key is the run's idempotency key. Offering the same key again returns
+                  Key is the offer's idempotency key. Offering the same key again returns
                   the same task.
                 minLength: 1
                 type: string
@@ -137,7 +137,7 @@ spec:
                 type: object
               priority:
                 description: |-
-                  Priority is the run's priority, lower first, as a board's priority
+                  Priority is the task's priority, lower first, as a board's priority
                   field orders its options. Unset sorts after every set priority.
                 format: int32
                 type: integer
@@ -172,11 +172,12 @@ spec:
             description: AgentTaskStatus is where a task stands and what it led to.
             properties:
               cancelReason:
-                description: CancelReason is the reason the run gave for the cancel.
+                description: CancelReason is the reason the workflow gave for the
+                  cancel.
                 type: string
               cancelRequestedAt:
                 description: |-
-                  CancelRequestedAt is when the run asked to cancel the task. A started
+                  CancelRequestedAt is when the workflow asked to cancel the task. A started
                   session is canceled once its runner confirms; a task whose runner
                   never confirms ends Canceled, not Lost, when its lease expires.
                 format: date-time

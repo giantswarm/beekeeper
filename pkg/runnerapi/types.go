@@ -133,7 +133,7 @@ type Offer struct {
 	Context string `json:"context,omitempty"`
 	// Bundle is the JSON assembled by the coordinator for a bk1. context.
 	Bundle json.RawMessage `json:"bundle,omitempty"`
-	// Inputs are further arguments for the session, as the run passed them.
+	// Inputs are further arguments for the session, as the workflow passed them.
 	Inputs json.RawMessage `json:"inputs,omitempty"`
 	// Deadline is the latest time the session may start.
 	Deadline *time.Time `json:"deadline,omitempty"`

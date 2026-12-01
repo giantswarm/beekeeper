@@ -13,7 +13,7 @@ disagree.
 Queued tasks are placed one at a time, in this order:
 
 1. class: `incident`, `repair`, `continuing`, `starting`;
-2. the run's priority, lower first, with an unset priority last;
+2. the task's priority, lower first, with an unset priority last;
 3. age, older first;
 4. name, so equal tasks are placed deterministically.
 
