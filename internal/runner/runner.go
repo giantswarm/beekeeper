@@ -42,10 +42,6 @@ func Run(ctx context.Context, cfg Config, exec executor.Executor, log *slog.Logg
 	if err := cfg.validate(); err != nil {
 		return err
 	}
-	key, err := ReadCredential(cfg.KeyFile)
-	if err != nil {
-		return err
-	}
 	w, err := cfg.watch()
 	if err != nil {
 		return err
@@ -54,7 +50,7 @@ func Run(ctx context.Context, cfg Config, exec executor.Executor, log *slog.Logg
 	httpClient := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 	defer httpClient.CloseIdleConnections()
 	p := &process{
-		client: client{httpClient, cfg, key}, executor: exec, log: log,
+		client: client{httpClient, cfg}, executor: exec, log: log,
 		observations: observations{usage: make(map[string]time.Time)}, tasks: make(map[string]*session),
 	}
 	ctx, stop := context.WithCancel(ctx)
@@ -66,7 +62,7 @@ func Run(ctx context.Context, cfg Config, exec executor.Executor, log *slog.Logg
 		}
 	}
 	delay := initialReconnectDelay
-	var hostTokenDelay time.Duration
+	var tokenDelay time.Duration
 	for ctx.Err() == nil {
 		// Publish before connecting. An old pressure snapshot must not open
 		// placement before the host's current busy flag reaches the leader.
@@ -76,14 +72,14 @@ func Run(ctx context.Context, cfg Config, exec executor.Executor, log *slog.Logg
 			connected, err = p.stream(ctx, w)
 			if connected {
 				delay = initialReconnectDelay
-				hostTokenDelay = 0
+				tokenDelay = 0
 			}
 		}
 		if ctx.Err() != nil {
 			break
 		}
-		if hostTokenRefused(err) {
-			hostTokenDelay = p.waitForHostToken(ctx, w, hostTokenDelay)
+		if reason, ok := tokenRefused(err); ok {
+			tokenDelay = p.waitForToken(ctx, w, reason, tokenDelay)
 			continue
 		}
 		if !retryable(err) {
@@ -99,12 +95,13 @@ func Run(ctx context.Context, cfg Config, exec executor.Executor, log *slog.Logg
 	return nil
 }
 
-// waitForHostToken returns the delay used for this refusal. A successful
-// connection resets it to zero, so each refusal episode logs once.
-func (p *process) waitForHostToken(ctx context.Context, w *fsnotify.Watcher, previous time.Duration) time.Duration {
+// waitForToken waits until the token file is replaced or the delay ends,
+// and returns the delay used for this refusal. A successful connection
+// resets it to zero, so each refusal episode logs once.
+func (p *process) waitForToken(ctx context.Context, w *fsnotify.Watcher, reason string, previous time.Duration) time.Duration {
 	delay := min(2*previous, time.Minute)
 	if previous == 0 {
-		p.log.Warn("host token refused, waiting for renewal", "reason", api.ReasonHostTokenInvalid, "hostTokenFile", p.cfg.HostTokenFile)
+		p.log.Warn("runner refused, waiting for a new token or its registration", "reason", reason, "tokenFile", p.cfg.TokenFile)
 		delay = initialReconnectDelay
 	}
 	timeout := time.After(delay)
@@ -115,7 +112,7 @@ func (p *process) waitForHostToken(ctx context.Context, w *fsnotify.Watcher, pre
 		case err := <-w.Errors:
 			p.log.Debug("retrying after file watcher error", "error", err)
 		case event := <-w.Events:
-			if !fileChanged(event, p.cfg.HostTokenFile) {
+			if !fileChanged(event, p.cfg.TokenFile) {
 				continue
 			}
 		}

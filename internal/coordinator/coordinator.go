@@ -8,7 +8,8 @@
 // runner's stream. One timer wakes it at the next instant a decision can
 // change on its own: an offer's answer window, a heartbeat lease, the end
 // of an affinity wait or a decline backoff, a deadline, a reading going
-// stale, a host token expiring, or retention. Nothing polls.
+// stale, a host token expiring, a refused host to check again, or
+// retention. Nothing polls.
 //
 // Its Go API is what the MCP tools and the runner API call. Every call says
 // who calls; the coordinator checks it, so no transport can forget to.
@@ -49,6 +50,9 @@ const (
 	// retryAfter is when the coordinator tries again after a failed write
 	// or access check.
 	retryAfter = 5 * time.Second
+	// hostRecheck is how often the refused host of a runner bound to a
+	// ServiceAccount is checked again: no token renewal checks it.
+	hostRecheck = time.Minute
 	// wakeTimeout bounds the writes of one timer wake.
 	wakeTimeout = 30 * time.Second
 	// streamBuffer is how many messages wait for a runner's stream before
@@ -96,14 +100,18 @@ type task struct {
 	progressAt time.Time
 }
 
-// runner is a Runner with its stream and its host's newest token.
+// runner is a Runner with its stream and its host's newest token. A runner
+// bound to a ServiceAccount has no host token.
 type runner struct {
 	obj      *v1alpha1.Runner
 	conn     *Conn
-	host     *auth.HostToken
+	host     *auth.Credential
 	lastSeen time.Time // latest authenticated request, including session heartbeats
 	// accessRetryAt is when to check the host again after a check failed.
 	accessRetryAt time.Time
+	// recheckAt is when to check the refused host of a runner bound to a
+	// ServiceAccount again.
+	recheckAt time.Time
 }
 
 // Coordinator is the leader's live state.
@@ -132,9 +140,7 @@ type Coordinator struct {
 	// sessions and subs are as stored.
 	sessions map[key]*v1alpha1.AgentSession
 	subs     map[key]*v1alpha1.Subscription
-	// byHash finds a runner by its key's hash.
-	byHash map[string]key
-	timer  clock.Timer
+	timer    clock.Timer
 	// timerAt is when the timer fires, zero when none is armed.
 	timerAt time.Time
 	// failed is set when a write failed, to wake again soon.
@@ -167,7 +173,6 @@ func Start(ctx context.Context, o Options) (*Coordinator, error) {
 		runners:   map[key]*runner{},
 		sessions:  map[key]*v1alpha1.AgentSession{},
 		subs:      map[key]*v1alpha1.Subscription{},
-		byHash:    map[string]key{},
 		offerable: map[key]time.Time{},
 	}
 	c.settled = sync.NewCond(&c.mu)
@@ -177,7 +182,6 @@ func Start(ctx context.Context, o Options) (*Coordinator, error) {
 	for i := range snap.Runners {
 		r := &snap.Runners[i]
 		c.runners[keyOf(r)] = &runner{obj: r}
-		c.byHash[r.Spec.KeyHash] = keyOf(r)
 	}
 	for i := range snap.Tasks {
 		t := &task{obj: &snap.Tasks[i], heartbeat: now, offerSince: now, progressAt: now}
@@ -367,7 +371,6 @@ func (c *Coordinator) forgetRunner(r *runner) {
 	if r.conn != nil {
 		r.conn.close()
 	}
-	delete(c.byHash, r.obj.Spec.KeyHash)
 	delete(c.runners, keyOf(r.obj))
 }
 
@@ -377,9 +380,26 @@ func (c *Coordinator) organization(namespace string) string {
 	return o.Name
 }
 
+// Refusal is a refused call and the reason it is counted by. It wraps
+// ErrForbidden, ErrNotFound or ErrUnauthenticated.
+type Refusal struct {
+	Reason string
+	err    error
+}
+
+func (r *Refusal) Error() string { return r.err.Error() }
+
+func (r *Refusal) Unwrap() error { return r.err }
+
 // refuse logs and counts a refused call and returns its error.
 func (c *Coordinator) refuse(op, reason string, caller auth.Caller, format string, args ...any) error {
 	return c.audit(op, reason, caller, fmt.Errorf("%w: "+format, append([]any{ErrForbidden}, args...)...))
+}
+
+// unauthenticated is a credential that doesn't authenticate as a runner.
+// The transport counts it, by its own endpoint.
+func unauthenticated(reason, format string, args ...any) error {
+	return &Refusal{Reason: reason, err: fmt.Errorf("%w: "+format, append([]any{ErrUnauthenticated}, args...)...)}
 }
 
 // unknownTask logs and counts a principal naming a handle its organization
@@ -392,7 +412,7 @@ func (c *Coordinator) unknownTask(op string, caller auth.Caller, handle string) 
 func (c *Coordinator) audit(op, reason string, caller auth.Caller, err error) error {
 	c.m.Refusals.WithLabelValues(op, reason).Inc()
 	c.log.Warn("[AUDIT] refused", "action", op, "outcome", "failure", "reason", reason, "subject", caller.Subject, "detail", err.Error())
-	return err
+	return &Refusal{Reason: reason, err: err}
 }
 
 // PrincipalNamespace checks that the caller is an organization's principal and

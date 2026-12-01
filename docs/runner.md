@@ -1,19 +1,72 @@
 # Run a Beekeeper runner
 
-Register the runner as its host using the [runner API](runner-api.md#register-and-deregister).
-Save the returned key in a file accessible only to that host. Configure the runner
-with the server URL and the host's current Beekeeper-audience ID token.
+A runner names the registered runner it is and reads its bearer from a
+token file on every request ([who calls](runner-api.md#who-calls)).
 
 ```yaml
 serverURL: https://beekeeper.example.org
-keyFile: runner.key
-hostTokenFile: host.token
+organization: example
+name: laptop
+tokenFile: beekeeper.token
 readingsFile: readings.yaml
 ```
 
 File paths are relative to the configuration file. HTTPS uses the system trust
-store. A loopback server may use HTTP. After rotating the runner key, restart
-the process with the new key.
+store. A loopback server may use HTTP. Replace the token file, atomically,
+before the token expires: the runner reads it on every request and wakes when
+it changes.
+
+## A local runner
+
+A local runner authenticates as its host. Register it once with the host's
+own token ([register](runner-api.md#register-and-deregister)), then write the
+host's current Beekeeper-audience ID token to `tokenFile`, readable only by
+the host. Anything that holds that token can act as the host's runners.
+
+## A cluster runner
+
+A cluster runner authenticates as its ServiceAccount. The host registers it
+once, with their own token, as `kind: cluster` bound to a ServiceAccount in
+the organization's namespace:
+
+```json
+{"organization": "example", "name": "builder", "kind": "cluster", "serviceAccount": "beekeeper-runner", "slots": 2}
+```
+
+The runner runs in a Deployment in that namespace whose pod mounts a
+projected ServiceAccount token for Beekeeper's audience (`oidc.audience`).
+The kubelet renews the token before it expires:
+
+```yaml
+spec:
+  serviceAccountName: beekeeper-runner
+  automountServiceAccountToken: false
+  containers:
+    - name: runner
+      args: [runner, --config, /etc/beekeeper/runner.yaml]
+      volumeMounts:
+        - {name: beekeeper-token, mountPath: /var/run/secrets/beekeeper, readOnly: true}
+  volumes:
+    - name: beekeeper-token
+      projected:
+        sources:
+          - serviceAccountToken:
+              audience: beekeeper
+              expirationSeconds: 3600
+              path: token
+```
+
+Set `tokenFile: /var/run/secrets/beekeeper/token` in the runner's
+configuration. The runner reaches Beekeeper at the same `serverURL` as other
+runners. As its ServiceAccount, it may update its own offer with
+`POST /register` and deregister itself.
+
+A cluster runner holds no person's token. Its host check uses the host's
+identity as of their last registration of the runner, so the host registers
+it again after their groups change. A refused host is checked again every
+minute.
+
+## Executors
 
 ```sh
 beekeeper runner --config runner.yaml --executor fake
@@ -121,17 +174,19 @@ usage:
 advertised at registration. Publish only observed values. The runner watches
 the directory for file replacement, posts changed pressure to `/runner/v1/status`
 and sends each newer subscription reading to `/runner/v1/usage`. Replacing
-`hostTokenFile` refreshes the coordinator's copy of the host token even while
-the runner is idle.
+`tokenFile` refreshes the coordinator's copy of a local runner's host token
+even while the runner is idle.
 
 ## Sessions and reconnects
 
-If the coordinator refuses the host token with `host_token_invalid`, the runner
-stays up and logs one warning with the reason and the `hostTokenFile` path. It
-retries with exponential backoff up to one minute. Renew the token in that
-file to trigger an immediate reconnect. The runner receives no offers while
-the coordinator cannot verify its host. Running sessions keep retrying their
-reports and stop only when their lease runs out without one accepted.
+If the coordinator refuses the runner with `token_invalid`, `token_expired` or
+`not_registered`, the runner stays up and logs one warning with the reason and
+the `tokenFile` path. It retries with exponential backoff up to one minute.
+Renew the token in that file to trigger an immediate reconnect; a
+registration is picked up by the next retry. The runner receives no offers
+while it is refused. Running sessions keep retrying their reports and stop
+only when their lease runs out without one accepted. Any other refusal, such
+as `runner_mismatch`, stops the runner.
 
 The process holds one offer stream. After the coordinator acknowledges an
 acceptance with a session, the runner starts its executor. The executor reports
@@ -151,5 +206,5 @@ Local and fake sessions end with the runner process. Their tasks become
 
 The command's executor registry constructs the selected executor on the host.
 When wiring a local or platform executor, its factory supplies clients authenticated
-as that host with the credentials for each target service. The Beekeeper runner
-key authenticates only requests to the coordinator.
+as that host with the credentials for each target service. The runner's
+`tokenFile` authenticates only requests to the coordinator.

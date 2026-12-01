@@ -11,8 +11,8 @@ by the configured OIDC issuer for Beekeeper's audience.
 | `cancel_task` | Organization principal | Supply `handle` and an optional `reason`. Returns `handle` and `state`. |
 | `capacity` | Organization principal | Supply `kind` and optional `fields`, `class` (default `starting`), `capabilities` and `harness`. Returns `available`, `gate`, `reason`, `runner`, `harness`, `subscription` and `provider`. |
 | `task` | Organization principal | Supply `handle` to read the current state, outcome, placement, heartbeat age in seconds, progress and result. |
-| `register_runner` | Organization member | Takes the registration arguments and returns `runner` and the new `key`. |
-| `deregister_runner` | Runner's host with current membership | Supply `organization` and `runner` to revoke the key and remove the runner. Returns `{}`. |
+| `register_runner` | Organization member | Takes the registration arguments, creates or updates your runner, and returns `runner` and whether it was `created`. |
+| `deregister_runner` | Runner's host with current membership | Supply `organization` and `runner` to remove the runner. Returns `{}`. |
 | `list_runners` | Organization member or its principal | People supply `organization`. A principal can omit it. Returns `count` and a `runners` array with name, host, slots, used slots, focus, purposes, harnesses, capabilities, connection state and last seen time. |
 
 A muster Workflow calls with its organization's Dex client credentials. The
@@ -47,4 +47,4 @@ newest summary to fit 16 KiB. A limited history sets `truncated` to `true`.
 The other read-only tools are `capacity`, `task` and `list_runners`. A capacity
 hold carries the same gate and reason as placement, including slot counts
 or pressure readings where applicable. Registration uses the same arguments
-and key rotation rules as the [runner API](runner-api.md#register-and-deregister).
+and rules as the [runner API](runner-api.md#register-and-deregister).

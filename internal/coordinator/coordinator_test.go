@@ -3,6 +3,7 @@ package coordinator_test
 import (
 	"errors"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -135,33 +136,236 @@ func TestAnotherOrganizationsRunnerNeverGetsTheTask(t *testing.T) {
 }
 
 func TestRunnerAuthentication(t *testing.T) {
+	const laptop = "laptop"
 	e := newEnv(t)
-	r := e.register(alice, registration(bumblebee, "laptop"))
+	r := e.register(alice, registration(bumblebee, laptop))
 
-	if _, err := e.c.AuthenticateRunner(e.ctx, auth.HashRunnerKey("wrong"), e.hostToken(alice, time.Hour)); !errors.Is(err, coordinator.ErrUnauthenticated) {
-		t.Errorf("a wrong key: %v", err)
+	for _, tt := range []struct {
+		name                 string
+		cred                 auth.Credential
+		organization, runner string
+		reason               string
+	}{
+		{"an unknown runner", e.hostToken(alice, time.Hour), bumblebee, "desktop", runnerapi.ReasonNotRegistered},
+		{"an unknown organization", e.hostToken(alice, time.Hour), "nobody", laptop, runnerapi.ReasonNotRegistered},
+		{"another organization's runner of the name", e.hostToken(alice, time.Hour), atlas, laptop, runnerapi.ReasonNotRegistered},
+		{"another person's token", e.hostToken(bob, time.Hour), bumblebee, laptop, runnerapi.ReasonRunnerMismatch},
+		{"the principal", auth.Credential{Caller: principal(bumblebee)}, bumblebee, laptop, runnerapi.ReasonRunnerMismatch},
+		{"a ServiceAccount", auth.Credential{Caller: serviceAccount(bumblebeeNS, laptop)}, bumblebee, laptop, runnerapi.ReasonRunnerMismatch},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			_, err := e.c.AuthenticateRunner(e.ctx, tt.cred, tt.organization, tt.runner)
+			var refusal *coordinator.Refusal
+			if !errors.Is(err, coordinator.ErrUnauthenticated) || !errors.As(err, &refusal) || refusal.Reason != tt.reason {
+				t.Errorf("error = %v, want %s", err, tt.reason)
+			}
+		})
 	}
-	if _, err := e.c.AuthenticateRunner(e.ctx, auth.HashRunnerKey(r.key), e.hostToken(bob, time.Hour)); !errors.Is(err, coordinator.ErrForbidden) {
-		t.Errorf("another person's host token: %v", err)
-	}
-	if err := e.c.Deregister(e.ctx, person(bob), bumblebee, "laptop"); !errors.Is(err, coordinator.ErrForbidden) {
+	if err := e.c.Deregister(e.ctx, person(bob), bumblebee, laptop); !errors.Is(err, coordinator.ErrForbidden) {
 		t.Errorf("deregistered by someone else: %v", err)
 	}
-	if err := e.c.DeregisterRunner(e.ctx, r.ref, bumblebee, "laptop"); err != nil {
+	if err := e.c.Deregister(e.ctx, serviceAccount(bumblebeeNS, laptop), bumblebee, laptop); !errors.Is(err, coordinator.ErrForbidden) {
+		t.Errorf("deregistered by a ServiceAccount it isn't bound to: %v", err)
+	}
+	if err := e.c.Deregister(e.ctx, person(alice), bumblebee, laptop); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := e.c.AuthenticateRunner(e.ctx, auth.HashRunnerKey(r.key), e.hostToken(alice, time.Hour)); !errors.Is(err, coordinator.ErrUnauthenticated) {
-		t.Errorf("a deregistered runner's key: %v", err)
+	if err := e.authenticate(r, alice, time.Hour); !errors.Is(err, coordinator.ErrUnauthenticated) {
+		t.Errorf("a deregistered runner: %v", err)
 	}
-	if err := e.client.Get(e.ctx, client.ObjectKey{Namespace: bumblebeeNS, Name: "laptop"}, &v1alpha1.Runner{}); !apierrors.IsNotFound(err) {
+	if err := e.c.ReportStatus(e.ctx, r.ref, runnerapi.StatusReport{}); !errors.Is(err, coordinator.ErrUnauthenticated) {
+		t.Errorf("a report authenticated before deregistering: %v", err)
+	}
+	if err := e.client.Get(e.ctx, client.ObjectKey{Namespace: bumblebeeNS, Name: laptop}, &v1alpha1.Runner{}); !apierrors.IsNotFound(err) {
 		t.Errorf("the deregistered runner is still stored: %v", err)
+	}
+}
+
+// cluster binds a cluster runner's registration to a ServiceAccount.
+func cluster(sa string) func(*runnerapi.RegisterRequest) {
+	return func(r *runnerapi.RegisterRequest) { r.Kind, r.ServiceAccount = v1alpha1.RunnerCluster, sa }
+}
+
+func TestClusterRunner(t *testing.T) {
+	e := newEnv(t)
+	host := auth.Caller{Kind: auth.KindPerson, Username: alice, Groups: []string{"dex:bumblebee"}, Subject: alice}
+	res, err := e.c.Register(e.ctx, host, registration(bumblebee, "builder", cluster("builder")))
+	if err != nil || !res.Created {
+		t.Fatalf("register = %+v, %v", res, err)
+	}
+	var stored v1alpha1.Runner
+	e.stored(bumblebeeNS, "builder", &stored)
+	if s := stored.Spec; s.Host != alice || s.Kind != v1alpha1.RunnerCluster || s.ServiceAccount != "builder" || !slices.Equal(s.HostGroups, host.Groups) {
+		t.Fatalf("runner = %+v", s)
+	}
+
+	sa := auth.Credential{Caller: serviceAccount(bumblebeeNS, "builder")}
+	ref, err := e.c.AuthenticateRunner(e.ctx, sa, bumblebee, "builder")
+	if err != nil || ref.Host != alice {
+		t.Fatalf("the ServiceAccount: %+v, %v", ref, err)
+	}
+	for name, cred := range map[string]auth.Credential{
+		"the host's token":       e.hostToken(alice, time.Hour),
+		"another ServiceAccount": {Caller: serviceAccount(bumblebeeNS, "other")},
+		"another namespace's":    {Caller: serviceAccount("org-atlas", "builder")},
+	} {
+		var refusal *coordinator.Refusal
+		if _, err := e.c.AuthenticateRunner(e.ctx, cred, bumblebee, "builder"); !errors.As(err, &refusal) || refusal.Reason != runnerapi.ReasonRunnerMismatch {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+
+	// The ServiceAccount sends its offer; host, kind and binding stay.
+	res, err = e.c.Register(e.ctx, sa.Caller, registration(bumblebee, "builder", slots(3), withCapabilities(docker)))
+	if err != nil || res.Created {
+		t.Fatalf("the ServiceAccount's offer: %+v, %v", res, err)
+	}
+	e.stored(bumblebeeNS, "builder", &stored)
+	if s := stored.Spec; s.Slots != 3 || !slices.Equal(s.Capabilities, []string{docker}) || s.Host != alice || s.ServiceAccount != "builder" ||
+		s.Kind != v1alpha1.RunnerCluster || !slices.Equal(s.HostGroups, host.Groups) {
+		t.Fatalf("runner after the ServiceAccount's offer = %+v", s)
+	}
+	for _, tt := range []struct {
+		name   string
+		caller auth.Caller
+		req    runnerapi.RegisterRequest
+		reason string
+	}{
+		{"a runner it isn't bound to", sa.Caller, registration(bumblebee, "other"), runnerapi.ReasonNotRegistered},
+		{"the runner of another namespace's ServiceAccount", serviceAccount("org-atlas", "builder"), registration(bumblebee, "builder"), runnerapi.ReasonNotRegistered},
+		{"another kind", sa.Caller, registration(bumblebee, "builder", func(r *runnerapi.RegisterRequest) { r.Kind = v1alpha1.RunnerLocal }), "not_host"},
+		{"another ServiceAccount", sa.Caller, registration(bumblebee, "builder", cluster("other")), "not_host"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var refusal *coordinator.Refusal
+			if _, err := e.c.Register(e.ctx, tt.caller, tt.req); !errors.Is(err, coordinator.ErrForbidden) || !errors.As(err, &refusal) || refusal.Reason != tt.reason {
+				t.Errorf("error = %v, want %s", err, tt.reason)
+			}
+		})
+	}
+	for name, req := range map[string]runnerapi.RegisterRequest{
+		"a ServiceAccount of a local runner": registration(bumblebee, "x", func(r *runnerapi.RegisterRequest) { r.ServiceAccount = "x" }),
+		"a ServiceAccount that isn't a name": registration(bumblebee, "x", cluster("Builder_1")),
+	} {
+		if _, err := e.c.Register(e.ctx, person(alice), req); !errors.Is(err, coordinator.ErrInvalid) {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	if _, err := e.c.Register(e.ctx, person(bob), registration(bumblebee, "second", cluster("builder"))); !errors.Is(err, coordinator.ErrConflict) {
+		t.Errorf("a second runner of the ServiceAccount: %v", err)
+	}
+
+	// The host check reviews the host as they registered the runner, with
+	// no token to expire.
+	r := &runner{ref: ref}
+	e.ready(r)
+	e.step(2 * time.Hour)
+	e.usage(r, claude1, 10)
+	h := e.offer(bumblebee, "k").Handle
+	if got := offers(drain(r.conn)); len(got) != 1 || got[0] != h {
+		t.Fatalf("offers to the cluster runner = %v", got)
+	}
+	if got := e.access.last(); got.Username != alice || !slices.Equal(got.Groups, host.Groups) {
+		t.Errorf("reviewed host = %+v", got)
+	}
+	e.stored(bumblebeeNS, "builder", &stored)
+	if ha := stored.Status.HostAccess; ha == nil || !ha.Allowed {
+		t.Errorf("hostAccess = %+v", ha)
+	}
+
+	// Binding another ServiceAccount closes the stream and the old binding
+	// no longer authenticates.
+	if _, err := e.c.Register(e.ctx, host, registration(bumblebee, "builder", cluster("builder-2"))); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-r.conn.Done():
+	default:
+		t.Error("the stream of the old ServiceAccount is open")
+	}
+	var refusal *coordinator.Refusal
+	if err := e.c.ReportStatus(e.ctx, ref, runnerapi.StatusReport{}); !errors.As(err, &refusal) || refusal.Reason != runnerapi.ReasonRunnerMismatch {
+		t.Errorf("a report of the old ServiceAccount: %v", err)
+	}
+	if err := e.c.Deregister(e.ctx, sa.Caller, bumblebee, "builder"); !errors.Is(err, coordinator.ErrForbidden) {
+		t.Errorf("the old ServiceAccount deregisters: %v", err)
+	}
+	if err := e.c.Deregister(e.ctx, serviceAccount(bumblebeeNS, "builder-2"), bumblebee, "builder"); err != nil {
+		t.Errorf("the runner deregisters itself: %v", err)
+	}
+}
+
+// refusedClusterRunner is a ready cluster runner whose host, alice, a
+// SubjectAccessReview refused before it got the queued task's offer.
+func refusedClusterRunner(e *env) (*runner, string) {
+	e.t.Helper()
+	if _, err := e.c.Register(e.ctx, person(alice), registration(bumblebee, "builder", cluster("builder"))); err != nil {
+		e.t.Fatal(err)
+	}
+	ref, err := e.c.AuthenticateRunner(e.ctx, auth.Credential{Caller: serviceAccount(bumblebeeNS, "builder")}, bumblebee, "builder")
+	if err != nil {
+		e.t.Fatal(err)
+	}
+	r := e.ready(&runner{ref: ref})
+	e.access.deny(alice, "alice left bumblebee")
+	h := e.offer(bumblebee, "k").Handle
+	if got := offers(drain(r.conn)); len(got) != 0 {
+		e.t.Fatalf("offers to a refused host = %v", got)
+	}
+	return r, h
+}
+
+func TestARefusedClusterRunnerHostIsCheckedAgainEveryMinute(t *testing.T) {
+	e := newEnv(t)
+	r, h := refusedClusterRunner(e)
+	e.access.allow(alice)
+	e.step(time.Minute - time.Second)
+	if got := offers(drain(r.conn)); len(got) != 0 {
+		t.Fatalf("offers before the host is checked again = %v", got)
+	}
+	var stored v1alpha1.Runner
+	e.stored(bumblebeeNS, "builder", &stored)
+	if ha := stored.Status.HostAccess; ha == nil || ha.Allowed || ha.Reason != "alice left bumblebee" {
+		t.Errorf("hostAccess while refused = %+v", ha)
+	}
+	e.step(time.Second)
+	if got := offers(drain(r.conn)); len(got) != 1 || got[0] != h {
+		t.Fatalf("offers once the host is checked again = %v", got)
+	}
+	e.stored(bumblebeeNS, "builder", &stored)
+	if ha := stored.Status.HostAccess; ha == nil || !ha.Allowed {
+		t.Errorf("hostAccess once allowed = %+v", ha)
+	}
+}
+
+func TestARefusedClusterRunnerHostIsCheckedWhenRegisteredAgain(t *testing.T) {
+	e := newEnv(t)
+	r, h := refusedClusterRunner(e)
+	e.access.allow(alice)
+	if _, err := e.c.Register(e.ctx, person(alice), registration(bumblebee, "builder", cluster("builder"))); err != nil {
+		t.Fatal(err)
+	}
+	if got := offers(drain(r.conn)); len(got) != 1 || got[0] != h {
+		t.Errorf("offers after the host registered again = %v", got)
+	}
+}
+
+func TestANewLeaderChecksARefusedClusterRunnerHost(t *testing.T) {
+	e := newEnv(t)
+	refusedClusterRunner(e)
+	e.access.allow(alice)
+	e.restart()
+	var stored v1alpha1.Runner
+	e.stored(bumblebeeNS, "builder", &stored)
+	if ha := stored.Status.HostAccess; ha == nil || !ha.Allowed {
+		t.Errorf("hostAccess after a new leader started = %+v", ha)
 	}
 }
 
 func TestAnExpiredHostTokenMeansNoOffer(t *testing.T) {
 	e := newEnv(t)
 	r := e.register(alice, registration(bumblebee, "laptop"))
-	if _, err := e.c.AuthenticateRunner(e.ctx, auth.HashRunnerKey(r.key), e.hostToken(alice, time.Hour+10*time.Minute)); err != nil {
+	if err := e.authenticate(r, alice, time.Hour+10*time.Minute); err != nil {
 		t.Fatal(err)
 	}
 	e.ready(r)
@@ -182,7 +386,7 @@ func TestAnExpiredHostTokenMeansNoOffer(t *testing.T) {
 	}
 
 	// A fresh token checks the host again, and the task is offered.
-	if _, err := e.c.AuthenticateRunner(e.ctx, auth.HashRunnerKey(r.key), e.hostToken(alice, time.Hour)); err != nil {
+	if err := e.authenticate(r, alice, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if got := offers(drain(r.conn)); len(got) != 1 || got[0] != h {
@@ -216,7 +420,7 @@ func TestARefusedAccessReviewMeansNoOffer(t *testing.T) {
 	// An access check that fails is tried again shortly.
 	e.access.allow(alice)
 	e.access.fail(errors.New("API down"))
-	if _, err := e.c.AuthenticateRunner(e.ctx, auth.HashRunnerKey(r.key), e.hostToken(alice, 2*time.Hour)); err != nil {
+	if err := e.authenticate(r, alice, 2*time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	if got := offers(drain(r.conn)); len(got) != 0 {
@@ -410,7 +614,7 @@ func TestReservationsSurviveALeaderRestart(t *testing.T) {
 	}
 
 	e.restart()
-	if _, err := e.c.AuthenticateRunner(e.ctx, auth.HashRunnerKey(r.key), e.hostToken(alice, time.Hour)); err != nil {
+	if err := e.authenticate(r, alice, time.Hour); err != nil {
 		t.Fatal(err)
 	}
 	var stored v1alpha1.Runner
@@ -508,8 +712,8 @@ func TestRegister(t *testing.T) {
 	}
 	var stored v1alpha1.Runner
 	e.stored(bumblebeeNS, "laptop", &stored)
-	if stored.Spec.Host != alice || stored.Spec.Installation != "example" || stored.Spec.Kind != v1alpha1.RunnerLocal || stored.Spec.KeyHash != auth.HashRunnerKey(r.key) {
-		t.Errorf("runner = %+v", stored.Spec)
+	if s := stored.Spec; s.Host != alice || s.Installation != "example" || s.Kind != v1alpha1.RunnerLocal || s.ServiceAccount != "" || s.HostGroups != nil {
+		t.Errorf("runner = %+v", s)
 	}
 
 	tests := []struct {
@@ -518,12 +722,7 @@ func TestRegister(t *testing.T) {
 		req  runnerapi.RegisterRequest
 		err  error
 	}{
-		{"the same name again", alice, registration(bumblebee, "laptop"), coordinator.ErrConflict},
-		{"another host's name", bob, func() runnerapi.RegisterRequest {
-			req := registration(bumblebee, "laptop")
-			req.Replace = true
-			return req
-		}(), coordinator.ErrConflict},
+		{"another host's name", bob, registration(bumblebee, "laptop"), coordinator.ErrConflict},
 		{"an unknown organization", alice, registration("nobody", "laptop"), coordinator.ErrNotFound},
 		{"a bad name", alice, registration(bumblebee, "Laptop_1"), coordinator.ErrInvalid},
 		{"a bad focus", alice, registration(bumblebee, "x", func(r *runnerapi.RegisterRequest) { r.Focus = `team:"open` }), coordinator.ErrInvalid},
@@ -550,27 +749,21 @@ func TestRegister(t *testing.T) {
 		t.Errorf("the principal registers: %v", err)
 	}
 
+	// Registering again updates the runner and keeps its stream.
 	e.connect(r)
-	replace := registration(bumblebee, "laptop", slots(3))
-	replace.Replace = true
-	res, err := e.c.Register(e.ctx, person(alice), replace)
-	if err != nil {
-		t.Fatal(err)
+	res, err := e.c.Register(e.ctx, person(alice), registration(bumblebee, "laptop", slots(3)))
+	if err != nil || res.Created || res.Runner != "laptop" {
+		t.Fatalf("register again = %+v, %v", res, err)
 	}
-	if _, err := e.c.AuthenticateRunner(e.ctx, auth.HashRunnerKey(r.key), e.hostToken(alice, time.Hour)); !errors.Is(err, coordinator.ErrUnauthenticated) {
-		t.Errorf("the old key after a rotation: %v", err)
-	}
-	if err := e.c.DeregisterRunner(e.ctx, r.ref, bumblebee, "laptop"); !errors.Is(err, coordinator.ErrUnauthenticated) {
-		t.Errorf("deregister authenticated before rotation: %v", err)
-	}
-	if _, err := e.c.AuthenticateRunner(e.ctx, auth.HashRunnerKey(res.Key), e.hostToken(alice, time.Hour)); err != nil {
-		t.Errorf("the new key: %v", err)
+	if err := e.authenticate(r, alice, time.Hour); err != nil {
+		t.Errorf("the host after registering again: %v", err)
 	}
 	select {
 	case <-r.conn.Done():
+		t.Error("registering again closed the stream")
 	default:
-		t.Error("the stream of the old key is open")
 	}
+	e.disconnect(r)
 
 	list, err := e.c.ListRunners(e.ctx, person(alice), bumblebee)
 	if err != nil || list.Count != 1 || list.Runners[0].Slots != 3 || list.Runners[0].Connected {

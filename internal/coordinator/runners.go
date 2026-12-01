@@ -34,22 +34,46 @@ const (
 
 // RunnerRef is an authenticated runner.
 type RunnerRef struct {
-	keyHash      string
 	Organization string
 	Namespace    string
 	Name         string
 	Host         string
+	// serviceAccount is the runner's binding when it authenticated: its
+	// ServiceAccount, or none for its host.
+	serviceAccount string
 }
 
 func (r RunnerRef) caller() auth.Caller {
 	return auth.Caller{Subject: "runner:" + r.Namespace + "/" + r.Name}
 }
 
-// Register registers a runner of an organization for a member, who becomes
-// its host. The installation comes from the configuration. Missing
-// Subscriptions are created with their provider. A runner of the same name
-// is a conflict, unless its host registers it again with Replace, which
-// rotates its key, ends its stream and makes the old key fail at once.
+// boundTo reports whether a caller may act as a runner: its host, with
+// their own token, if it has no ServiceAccount, or the ServiceAccount it is
+// bound to.
+func boundTo(r *v1alpha1.Runner, caller auth.Caller) bool {
+	if sa := r.Spec.ServiceAccount; sa != "" {
+		return caller.IsServiceAccount() && caller.Namespace == r.Namespace && caller.ServiceAccount == sa
+	}
+	return caller.IsPerson() && caller.Username == r.Spec.Host
+}
+
+// binding names who a runner authenticates as.
+func binding(r *v1alpha1.Runner) string {
+	if sa := r.Spec.ServiceAccount; sa != "" {
+		return "ServiceAccount " + sa
+	}
+	return "its host " + r.Spec.Host
+}
+
+// Register registers a runner of an organization, or updates the
+// registered one. The installation comes from the configuration. Missing
+// Subscriptions are created with their provider.
+//
+//   - A member creates or updates their runner and becomes its host.
+//     Another host's runner of the same name is a conflict. Binding a
+//     cluster runner to a ServiceAccount records the host's groups for its
+//     host check; binding it to another closes its stream.
+//   - A ServiceAccount updates only the offer of the runner bound to it.
 func (c *Coordinator) Register(ctx context.Context, caller auth.Caller, req runnerapi.RegisterRequest) (runnerapi.RegisterResponse, error) {
 	if err := c.enter(); err != nil {
 		return runnerapi.RegisterResponse{}, err
@@ -60,22 +84,46 @@ func (c *Coordinator) Register(ctx context.Context, caller auth.Caller, req runn
 	if !ok {
 		return runnerapi.RegisterResponse{}, fmt.Errorf("%w: no organization %q", ErrNotFound, req.Organization)
 	}
-	if !caller.IsPerson() {
+	existing := c.runners[key{org.Namespace, req.Name}]
+	var spec v1alpha1.RunnerSpec
+	switch {
+	case caller.IsServiceAccount():
+		if existing == nil || !boundTo(existing.obj, caller) {
+			return runnerapi.RegisterResponse{}, c.refuse(OpRegisterRunner, runnerapi.ReasonNotRegistered, caller,
+				"no runner %s of %s is bound to %s", req.Name, req.Organization, caller.Subject)
+		}
+		if req.Kind != "" && req.Kind != existing.obj.Spec.Kind || req.ServiceAccount != "" && req.ServiceAccount != existing.obj.Spec.ServiceAccount {
+			return runnerapi.RegisterResponse{}, c.refuse(OpRegisterRunner, "not_host", caller, "only runner %s's host changes its kind or ServiceAccount", req.Name)
+		}
+		spec = *existing.obj.Spec.DeepCopy()
+	case caller.IsPerson():
+		if err := c.member(ctx, OpRegisterRunner, caller, org.Namespace); err != nil {
+			return runnerapi.RegisterResponse{}, err
+		}
+		if existing != nil && existing.obj.Spec.Host != caller.Username {
+			return runnerapi.RegisterResponse{}, fmt.Errorf("%w: runner %s is another host's", ErrConflict, req.Name)
+		}
+		spec = v1alpha1.RunnerSpec{
+			Host:           caller.Username,
+			Installation:   c.cfg.Installation,
+			Kind:           cmp.Or(req.Kind, v1alpha1.RunnerLocal),
+			ServiceAccount: req.ServiceAccount,
+		}
+		if spec.ServiceAccount != "" {
+			spec.HostGroups = slices.Clone(caller.Groups)
+		}
+	default:
 		return runnerapi.RegisterResponse{}, c.refuse(OpRegisterRunner, "not_person", caller, "a runner's host is a person, not %s", caller.Subject)
-	}
-	if err := c.member(ctx, OpRegisterRunner, caller, org.Namespace); err != nil {
-		return runnerapi.RegisterResponse{}, err
 	}
 	if err := validateRegistration(req); err != nil {
 		return runnerapi.RegisterResponse{}, err
 	}
-	k := key{org.Namespace, req.Name}
-	existing := c.runners[k]
-	switch {
-	case existing != nil && existing.obj.Spec.Host != caller.Username:
-		return runnerapi.RegisterResponse{}, fmt.Errorf("%w: runner %s is another host's", ErrConflict, req.Name)
-	case existing != nil && !req.Replace:
-		return runnerapi.RegisterResponse{}, fmt.Errorf("%w: runner %s exists; register it again with replace to rotate its key", ErrConflict, req.Name)
+	if sa := spec.ServiceAccount; sa != "" {
+		for k, r := range c.runners {
+			if k.namespace == org.Namespace && r != existing && r.obj.Spec.ServiceAccount == sa {
+				return runnerapi.RegisterResponse{}, fmt.Errorf("%w: ServiceAccount %s is bound to runner %s", ErrConflict, sa, k.name)
+			}
+		}
 	}
 	var missing []*v1alpha1.Subscription
 	for _, h := range req.Harnesses {
@@ -100,36 +148,18 @@ func (c *Coordinator) Register(ctx context.Context, caller auth.Caller, req runn
 		c.subs[keyOf(sub)] = sub
 	}
 
-	secret, hash, err := auth.NewRunnerKey()
-	if err != nil {
-		return runnerapi.RegisterResponse{}, err
-	}
-	spec := v1alpha1.RunnerSpec{
-		Host:         caller.Username,
-		Installation: c.cfg.Installation,
-		Kind:         cmp.Or(req.Kind, v1alpha1.RunnerLocal),
-		Slots:        req.Slots,
-		Focus:        req.Focus,
-		Purposes:     req.Purposes,
-		Capabilities: req.Capabilities,
-		Limits:       req.Limits,
-		KeyHash:      hash,
-	}
+	spec.Slots = req.Slots
+	spec.Focus = req.Focus
+	spec.Purposes = req.Purposes
+	spec.Capabilities = req.Capabilities
+	spec.Limits = req.Limits
+	spec.Harnesses = nil
 	for _, h := range req.Harnesses {
 		spec.Harnesses = append(spec.Harnesses, v1alpha1.Harness{Name: h.Name, Subscription: h.Subscription})
 	}
 	if existing != nil {
-		updated := existing.obj.DeepCopy()
-		updated.Spec = spec
-		if err := c.store.Update(ctx, updated); err != nil {
-			return runnerapi.RegisterResponse{}, fmt.Errorf("update runner %s: %w", req.Name, err)
-		}
-		delete(c.byHash, existing.obj.Spec.KeyHash)
-		existing.obj = updated
-		if existing.conn != nil {
-			existing.conn.close()
-			existing.conn = nil
-			c.writeRunner(ctx, existing, func(o *v1alpha1.Runner) { o.Status.Connected = false })
+		if err := c.update(ctx, existing, caller, spec); err != nil {
+			return runnerapi.RegisterResponse{}, err
 		}
 	} else {
 		r := &v1alpha1.Runner{ObjectMeta: metav1.ObjectMeta{Name: req.Name, Namespace: org.Namespace}, Spec: spec}
@@ -139,13 +169,37 @@ func (c *Coordinator) Register(ctx context.Context, caller auth.Caller, req runn
 			}
 			return runnerapi.RegisterResponse{}, fmt.Errorf("create runner %s: %w", req.Name, err)
 		}
-		c.runners[k] = &runner{obj: r}
+		c.runners[keyOf(r)] = &runner{obj: r}
 	}
-	c.byHash[hash] = k
 	c.log.Info("[AUDIT] runner registered", "action", OpRegisterRunner, "outcome", "success", "subject", caller.Subject,
-		"organization", org.Name, "runner", req.Name, "replaced", existing != nil)
+		"organization", org.Name, "runner", req.Name, "created", existing == nil, "serviceAccount", spec.ServiceAccount)
 	c.reconcile(ctx)
-	return runnerapi.RegisterResponse{Runner: req.Name, Key: secret}, nil
+	return runnerapi.RegisterResponse{Runner: req.Name, Created: existing == nil}, nil
+}
+
+// update stores a registered runner's new spec. A runner bound to another
+// credential loses its stream and its kept host token. A host who registers
+// again and was refused is checked again at once.
+func (c *Coordinator) update(ctx context.Context, r *runner, caller auth.Caller, spec v1alpha1.RunnerSpec) error {
+	updated := r.obj.DeepCopy()
+	updated.Spec = spec
+	if err := c.store.Update(ctx, updated); err != nil {
+		return fmt.Errorf("update runner %s: %w", updated.Name, err)
+	}
+	rebound := r.obj.Spec.ServiceAccount != spec.ServiceAccount
+	r.obj = updated
+	if rebound {
+		r.host, r.accessRetryAt, r.recheckAt = nil, time.Time{}, time.Time{}
+		if r.conn != nil {
+			r.conn.close()
+			r.conn = nil
+			c.writeRunner(ctx, r, func(o *v1alpha1.Runner) { o.Status.Connected = false })
+		}
+	}
+	if ha := r.obj.Status.HostAccess; caller.IsPerson() && ha != nil && !ha.Allowed {
+		c.checkHost(ctx, r, c.clock.Now())
+	}
+	return nil
 }
 
 func validateRegistration(req runnerapi.RegisterRequest) error {
@@ -157,6 +211,14 @@ func validateRegistration(req runnerapi.RegisterRequest) error {
 	case "", v1alpha1.RunnerLocal, v1alpha1.RunnerCluster, v1alpha1.RunnerResponder:
 	default:
 		errs = append(errs, fmt.Errorf("kind %q is none of local, cluster and responder", req.Kind))
+	}
+	if sa := req.ServiceAccount; sa != "" {
+		if req.Kind != v1alpha1.RunnerCluster {
+			errs = append(errs, errors.New("serviceAccount needs kind cluster"))
+		}
+		for _, msg := range validation.IsDNS1123Subdomain(sa) {
+			errs = append(errs, fmt.Errorf("serviceAccount %q: %s", sa, msg))
+		}
 	}
 	if req.Slots < 0 {
 		errs = append(errs, errors.New("slots must not be negative"))
@@ -193,7 +255,10 @@ func (c *Coordinator) member(ctx context.Context, op string, caller auth.Caller,
 	return nil
 }
 
-// Deregister deregisters a runner for its host. See DeregisterRunner.
+// Deregister deregisters a runner for its host, who must still be a
+// member, or for the ServiceAccount it is bound to. It deletes the Runner
+// and closes its stream. Its offered tasks go back to Queued; its started
+// ones end Lost with "runner deregistered".
 func (c *Coordinator) Deregister(ctx context.Context, caller auth.Caller, organization, name string) error {
 	if err := c.enter(); err != nil {
 		return err
@@ -203,32 +268,19 @@ func (c *Coordinator) Deregister(ctx context.Context, caller auth.Caller, organi
 	if err != nil {
 		return err
 	}
-	if !caller.IsPerson() || caller.Username != r.obj.Spec.Host {
+	switch {
+	case caller.IsServiceAccount():
+		if !boundTo(r.obj, caller) {
+			return c.refuse(OpDeregisterRunner, "not_its_runner", caller, "%s deregisters only the runner bound to it", caller.Subject)
+		}
+	case !caller.IsPerson() || caller.Username != r.obj.Spec.Host:
 		return c.refuse(OpDeregisterRunner, "not_host", caller, "only runner %s's host may deregister it", name)
-	}
-	if err := c.member(ctx, OpDeregisterRunner, caller, r.obj.Namespace); err != nil {
-		return err
+	default:
+		if err := c.member(ctx, OpDeregisterRunner, caller, r.obj.Namespace); err != nil {
+			return err
+		}
 	}
 	return c.deregister(ctx, r, caller)
-}
-
-// DeregisterRunner deregisters a runner with its own key. It deletes the
-// Runner, closes its stream and makes its key fail at once. Its offered
-// tasks go back to Queued; its started ones end Lost with "runner
-// deregistered".
-func (c *Coordinator) DeregisterRunner(ctx context.Context, ref RunnerRef, organization, name string) error {
-	if err := c.enter(); err != nil {
-		return err
-	}
-	defer c.mu.Unlock()
-	r, err := c.runnerOf(ref)
-	if err != nil {
-		return err
-	}
-	if ref.Organization != organization || ref.Name != name {
-		return c.refuse(OpDeregisterRunner, "not_its_runner", ref.caller(), "a runner's key deregisters only that runner")
-	}
-	return c.deregister(ctx, r, ref.caller())
 }
 
 func (c *Coordinator) runnerNamed(organization, name string) (*runner, error) {
@@ -281,28 +333,38 @@ func (c *Coordinator) sortedTasks() []*task {
 	return ts
 }
 
-// AuthenticateRunner finds the runner of a key's hash and checks that the
-// host token is its host's. It keeps the newest host token; a newer token
-// for a host whose access was refused checks the host again at once.
-func (c *Coordinator) AuthenticateRunner(ctx context.Context, keyHash string, host auth.HostToken) (RunnerRef, error) {
+// AuthenticateRunner finds an organization's runner by name and checks
+// that the credential is its own: its host's token, for a runner without a
+// ServiceAccount, or the ServiceAccount it is bound to. It keeps a host's
+// newest token; a newer token for a host whose access was refused checks
+// the host again at once.
+func (c *Coordinator) AuthenticateRunner(ctx context.Context, cred auth.Credential, organization, name string) (RunnerRef, error) {
 	if err := c.enter(); err != nil {
 		return RunnerRef{}, err
 	}
 	defer c.mu.Unlock()
-	k, ok := c.byHash[keyHash]
+	org, ok := c.cfg.OrganizationNamed(organization)
 	if !ok {
-		return RunnerRef{}, fmt.Errorf("%w: no runner has this key", ErrUnauthenticated)
+		return RunnerRef{}, unauthenticated(runnerapi.ReasonNotRegistered, "no organization %q", organization)
 	}
-	r := c.runners[k]
-	if host.Username != r.obj.Spec.Host {
-		return RunnerRef{}, fmt.Errorf("%w: the host token is %s's, but runner %s's host is %s", ErrForbidden, host.Username, r.obj.Name, r.obj.Spec.Host)
+	r := c.runners[key{org.Namespace, name}]
+	switch {
+	case r == nil:
+		return RunnerRef{}, unauthenticated(runnerapi.ReasonNotRegistered, "no runner %s in %s", name, organization)
+	case !boundTo(r.obj, cred.Caller):
+		return RunnerRef{}, unauthenticated(runnerapi.ReasonRunnerMismatch, "runner %s authenticates as %s, not as %s", name, binding(r.obj), cred.Subject)
 	}
 	r.lastSeen = c.clock.Now()
-	c.keepHost(ctx, r, host)
-	return RunnerRef{keyHash: keyHash, Organization: c.organization(k.namespace), Namespace: k.namespace, Name: k.name, Host: r.obj.Spec.Host}, nil
+	if cred.IsPerson() {
+		c.keepHost(ctx, r, cred)
+	}
+	return RunnerRef{
+		Organization: org.Name, Namespace: org.Namespace, Name: name,
+		Host: r.obj.Spec.Host, serviceAccount: r.obj.Spec.ServiceAccount,
+	}, nil
 }
 
-func (c *Coordinator) keepHost(ctx context.Context, r *runner, host auth.HostToken) {
+func (c *Coordinator) keepHost(ctx context.Context, r *runner, host auth.Credential) {
 	if r.host != nil && !host.Expiry.After(r.host.Expiry) {
 		return
 	}
@@ -315,10 +377,15 @@ func (c *Coordinator) keepHost(ctx context.Context, r *runner, host auth.HostTok
 	}
 }
 
+// runnerOf finds an authenticated runner, unless it was deregistered or
+// bound to another credential since.
 func (c *Coordinator) runnerOf(ref RunnerRef) (*runner, error) {
 	r := c.runners[key{ref.Namespace, ref.Name}]
-	if r == nil || r.obj.Spec.KeyHash != ref.keyHash {
-		return nil, fmt.Errorf("%w: runner %s no longer has this key", ErrUnauthenticated, ref.Name)
+	switch {
+	case r == nil:
+		return nil, unauthenticated(runnerapi.ReasonNotRegistered, "runner %s is no longer registered", ref.Name)
+	case r.obj.Spec.Host != ref.Host || r.obj.Spec.ServiceAccount != ref.serviceAccount:
+		return nil, unauthenticated(runnerapi.ReasonRunnerMismatch, "runner %s authenticates as %s now", ref.Name, binding(r.obj))
 	}
 	return r, nil
 }

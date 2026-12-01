@@ -5,12 +5,15 @@ import (
 	"encoding/json"
 	"io"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"slices"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/prometheus/client_golang/prometheus/testutil"
 
 	"github.com/giantswarm/beekeeper/api/v1alpha1"
 	"github.com/giantswarm/beekeeper/internal/executor"
@@ -27,8 +30,8 @@ func (r *runner) startProcess(exec executor.Executor) func() {
 	t.Helper()
 	dir := t.TempDir()
 	cfg := process.Config{
-		ServerURL: r.e.srv.URL, KeyFile: filepath.Join(dir, "key"),
-		HostTokenFile: filepath.Join(dir, "host"), ReadingsFile: filepath.Join(dir, "readings"),
+		ServerURL: r.e.srv.URL, Organization: r.org, Name: r.name,
+		TokenFile: filepath.Join(dir, "token"), ReadingsFile: filepath.Join(dir, "readings"),
 	}
 	input, err := json.Marshal(process.Readings{
 		Pressure: &v1alpha1.Pressure{Load: 0.2},
@@ -38,7 +41,7 @@ func (r *runner) startProcess(exec executor.Executor) func() {
 	if err != nil {
 		t.Fatal(err)
 	}
-	for path, content := range map[string][]byte{cfg.KeyFile: []byte(r.key), cfg.HostTokenFile: []byte(r.e.person(r.host)), cfg.ReadingsFile: input} {
+	for path, content := range map[string][]byte{cfg.TokenFile: []byte(r.token()), cfg.ReadingsFile: input} {
 		if err := os.WriteFile(path, content, 0600); err != nil {
 			t.Fatal(err)
 		}
@@ -95,10 +98,28 @@ func TestRunnerProcessPlacesWaitingDockerTask(t *testing.T) {
 	await(t, "executor to confirm cancellation", func() bool { return e.task(bumblebee, first).State == v1alpha1.TaskCanceled })
 }
 
+// TestClusterRunnerProcessWaitsForItsRegistration starts a cluster runner
+// before its host registers it: it waits, then runs as its ServiceAccount.
+func TestClusterRunnerProcessWaitsForItsRegistration(t *testing.T) {
+	e := newEnv(t)
+	token := e.serviceAccount(bumblebeeNS, builder)
+	r := &runner{e: e, org: bumblebee, name: builder, host: alice, token: func() string { return token }}
+	r.startProcess(fake.New(10 * time.Millisecond))
+	await(t, "a refusal of the unregistered runner", func() bool {
+		return testutil.ToFloat64(e.m.Refusals.WithLabelValues(api.PathPrefix+api.PathStatus, api.ReasonNotRegistered)) > 0
+	})
+	e.mustRegister(e.person(alice), cluster(bumblebee, builder, builder), http.StatusCreated)
+	task := e.offer(bumblebee, "k")
+	await(t, "a session of the cluster runner", func() bool { return e.task(bumblebee, task).State == v1alpha1.TaskSucceeded })
+	if v := e.task(bumblebee, task); v.Runner != builder || v.Host != alice {
+		t.Fatalf("finished task = %+v", v)
+	}
+}
+
 func TestKilledRunnerProcessLosesTaskAtLease(t *testing.T) {
 	const lease = 3 * time.Second
 	e := newEnvConfig(t, testConfig+"\nleases: {heartbeat: 3s}\n")
-	kill := e.register(alice, bumblebee, "laptop", 1, docker).startProcess(fake.New(time.Hour))
+	kill := e.register(alice, bumblebee, laptop, 1, docker).startProcess(fake.New(time.Hour))
 	task := e.offer(bumblebee, "long", docker)
 	await(t, "running session", func() bool { return e.task(bumblebee, task).State == v1alpha1.TaskRunning })
 
@@ -158,7 +179,7 @@ func (e *recordedExecutor) Resume(ctx context.Context, task string, report func(
 
 func TestRestartedRunnerResumesRecordedTasks(t *testing.T) {
 	e := newEnvConfig(t, testConfig+"\nleases: {heartbeat: 3s}\n")
-	r := e.register(alice, bumblebee, "laptop", 2, docker)
+	r := e.register(alice, bumblebee, laptop, 2, docker)
 	exec := &recordedExecutor{Executor: fake.New(time.Hour), finish: make(chan struct{})}
 	stop := r.startProcess(exec)
 	tasks := []string{e.offer(bumblebee, "first", docker), e.offer(bumblebee, "second", docker)}

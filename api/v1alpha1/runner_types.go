@@ -15,7 +15,9 @@ type Harness struct {
 	Subscription string `json:"subscription"`
 }
 
-// RunnerSpec is what a runner's host registered.
+// RunnerSpec is what a runner's host registered. A cluster runner bound to
+// a ServiceAccount sends its own offer: its slots, focus, purposes,
+// harnesses, capabilities and limits.
 type RunnerSpec struct {
 	// Host is the person who registered the runner and is responsible for
 	// it: the username Kubernetes knows them by. Sessions run and push as
@@ -51,10 +53,20 @@ type RunnerSpec struct {
 	// Limits bound the runner's pressure for it to get offers.
 	// +optional
 	Limits PressureLimits `json:"limits,omitempty"`
-	// KeyHash is the SHA-256 of the runner's key, in hex. The key itself is
-	// shown once, at registration, and never stored.
-	// +kubebuilder:validation:Pattern=`^[0-9a-f]{64}$`
-	KeyHash string `json:"keyHash"`
+	// ServiceAccount is the ServiceAccount, in the runner's namespace, that
+	// a cluster runner authenticates as. Without it, the runner
+	// authenticates as its host. A ServiceAccount is bound to at most one
+	// Runner per namespace.
+	// +optional
+	// +kubebuilder:validation:MaxLength=253
+	// +kubebuilder:validation:Pattern=`^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$`
+	ServiceAccount string `json:"serviceAccount,omitempty"`
+	// HostGroups are the host's groups when they last registered the
+	// runner. A cluster runner's host check uses them. A runner without a
+	// ServiceAccount leaves them empty: its host check uses the host's
+	// token.
+	// +optional
+	HostGroups []string `json:"hostGroups,omitempty"`
 }
 
 // RunnerStatus is what Beekeeper last learnt about a runner.
@@ -100,6 +112,7 @@ type HostAccess struct {
 // +kubebuilder:resource:categories=beekeeper
 // +kubebuilder:printcolumn:name="Host",type=string,JSONPath=`.spec.host`
 // +kubebuilder:printcolumn:name="Kind",type=string,JSONPath=`.spec.kind`
+// +kubebuilder:printcolumn:name="ServiceAccount",type=string,JSONPath=`.spec.serviceAccount`
 // +kubebuilder:printcolumn:name="Slots",type=integer,JSONPath=`.spec.slots`
 // +kubebuilder:printcolumn:name="Connected",type=boolean,JSONPath=`.status.connected`
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`

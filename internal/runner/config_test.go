@@ -11,7 +11,7 @@ import (
 )
 
 func TestLoadGitAccess(t *testing.T) {
-	const base = "serverURL: https://beekeeper.example.org\nkeyFile: key\nhostTokenFile: host.token\nreadingsFile: readings.yaml\n"
+	const base = "serverURL: https://beekeeper.example.org\norganization: example\nname: laptop\ntokenFile: token\nreadingsFile: readings.yaml\n"
 	for _, tc := range []struct {
 		name, git string
 		want      executor.GitAccess
@@ -38,5 +38,35 @@ func TestLoadGitAccess(t *testing.T) {
 				t.Fatalf("git access %q, %v", cfg.Git.Access, err)
 			}
 		})
+	}
+}
+
+func TestLoadNamesTheRunnerAndItsToken(t *testing.T) {
+	dir := t.TempDir()
+	load := func(config string) (runner.Config, error) {
+		path := filepath.Join(dir, "runner.yaml")
+		if err := os.WriteFile(path, []byte("serverURL: https://beekeeper.example.org\nreadingsFile: readings.yaml\n"+config), 0600); err != nil {
+			t.Fatal(err)
+		}
+		return runner.Load(path)
+	}
+	cfg, err := load("organization: example\nname: laptop\ntokenFile: token\n")
+	if err != nil || cfg.Organization != "example" || cfg.Name != "laptop" || cfg.TokenFile != filepath.Join(dir, "token") {
+		t.Fatalf("config = %+v, %v", cfg, err)
+	}
+	if cfg, err := load("organization: example\nname: laptop\ntokenFile: /var/run/secrets/beekeeper/token\n"); err != nil || cfg.TokenFile != "/var/run/secrets/beekeeper/token" {
+		t.Fatalf("an absolute token file: %+v, %v", cfg, err)
+	}
+	for name, config := range map[string]string{
+		"no organization":       "name: laptop\ntokenFile: token\n",
+		"no name":               "organization: example\ntokenFile: token\n",
+		"a name with a slash":   "organization: example\nname: a/b\ntokenFile: token\n",
+		"no token file":         "organization: example\nname: laptop\n",
+		"the former runner key": "organization: example\nname: laptop\ntokenFile: token\nkeyFile: key\n",
+		"the former host token": "organization: example\nname: laptop\ntokenFile: token\nhostTokenFile: host.token\n",
+	} {
+		if _, err := load(config); err == nil {
+			t.Errorf("%s: loaded", name)
+		}
 	}
 }

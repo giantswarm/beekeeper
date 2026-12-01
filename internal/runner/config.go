@@ -17,11 +17,17 @@ import (
 	"github.com/giantswarm/beekeeper/internal/executor"
 )
 
-// Config names the coordinator and files owned by this runner's host.
+// Config names the coordinator, the registered runner and files owned by
+// this runner's host.
 type Config struct {
-	ServerURL      string            `json:"serverURL"`
-	KeyFile        string            `json:"keyFile"`
-	HostTokenFile  string            `json:"hostTokenFile"`
+	ServerURL string `json:"serverURL"`
+	// Organization and Name are the registered runner this process is.
+	Organization string `json:"organization"`
+	Name         string `json:"name"`
+	// TokenFile holds the runner's bearer for Beekeeper, read on every
+	// request: a projected ServiceAccount token for a cluster runner, or
+	// the host's own ID token.
+	TokenFile      string            `json:"tokenFile"`
 	ReadingsFile   string            `json:"readingsFile"`
 	ExecutorConfig json.RawMessage   `json:"executorConfig,omitempty"`
 	ContextFiles   map[string]string `json:"contextFiles,omitempty"`
@@ -49,7 +55,7 @@ func Load(path string) (Config, error) {
 	if cfg.Git.Access, err = executor.ParseGitAccess(string(cfg.Git.Access)); err != nil {
 		return cfg, fmt.Errorf("git.access: %w", err)
 	}
-	for _, file := range []*string{&cfg.KeyFile, &cfg.HostTokenFile, &cfg.ReadingsFile} {
+	for _, file := range []*string{&cfg.TokenFile, &cfg.ReadingsFile} {
 		if !filepath.IsAbs(*file) {
 			*file = filepath.Join(filepath.Dir(path), *file)
 		}
@@ -83,8 +89,11 @@ func (c Config) validate() error {
 	if u.Scheme != "https" && !localHTTP {
 		return errors.New("serverURL requires HTTPS, or HTTP on loopback")
 	}
-	if c.KeyFile == "" || c.HostTokenFile == "" || c.ReadingsFile == "" {
-		return errors.New("keyFile, hostTokenFile and readingsFile are required")
+	if c.Organization == "" || c.Name == "" || strings.Contains(c.Name, "/") {
+		return errors.New("organization and name must name the registered runner")
+	}
+	if c.TokenFile == "" || c.ReadingsFile == "" {
+		return errors.New("tokenFile and readingsFile are required")
 	}
 	return nil
 }

@@ -11,6 +11,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	"github.com/giantswarm/beekeeper/api/v1alpha1"
+	"github.com/giantswarm/beekeeper/internal/auth"
 	"github.com/giantswarm/beekeeper/internal/metrics"
 	"github.com/giantswarm/beekeeper/internal/pace"
 	"github.com/giantswarm/beekeeper/internal/placement"
@@ -60,12 +61,14 @@ func (c *Coordinator) input(now time.Time) placement.Input {
 }
 
 // liveAccess is a refusal of the runner's host known without asking the
-// API: an expired token or a check to retry. Nil defers to the stored check.
+// API: a missing or expired host token, or a check to retry. A runner bound
+// to a ServiceAccount has no host token. Nil defers to the stored check.
 func (c *Coordinator) liveAccess(r *runner, now time.Time) *v1alpha1.HostAccess {
+	bound := r.obj.Spec.ServiceAccount != ""
 	switch {
-	case r.host == nil:
+	case !bound && r.host == nil:
 		return &v1alpha1.HostAccess{Reason: "no host token since Beekeeper started", CheckedAt: *timePtr(now)}
-	case !now.Before(r.host.Expiry):
+	case !bound && !now.Before(r.host.Expiry):
 		return &v1alpha1.HostAccess{Reason: "host token expired at " + r.host.Expiry.UTC().Format(time.RFC3339), CheckedAt: *timePtr(now)}
 	case now.Before(r.accessRetryAt):
 		return &v1alpha1.HostAccess{Reason: "checking the host's access failed; retrying", CheckedAt: *timePtr(now)}
@@ -73,22 +76,44 @@ func (c *Coordinator) liveAccess(r *runner, now time.Time) *v1alpha1.HostAccess 
 	return nil
 }
 
-// checkHost checks, before an offer, that the host's token is unexpired and
-// a SubjectAccessReview allows them, and records the result.
+// hostOf is who a runner's host check reviews: the host as their kept token
+// says, or, for a runner bound to a ServiceAccount, as they last registered
+// it.
+func hostOf(r *runner) auth.Caller {
+	if r.obj.Spec.ServiceAccount == "" {
+		return r.host.Caller
+	}
+	return auth.Caller{Kind: auth.KindPerson, Username: r.obj.Spec.Host, Groups: r.obj.Spec.HostGroups, Subject: r.obj.Spec.Host}
+}
+
+// checkHost checks, before an offer, that a SubjectAccessReview allows the
+// host and, unless the runner is bound to a ServiceAccount, that the host's
+// token is unexpired, and records the result.
 func (c *Coordinator) checkHost(ctx context.Context, r *runner, now time.Time) bool {
 	if ha := c.liveAccess(r, now); ha != nil {
 		c.recordAccess(ctx, r, *ha)
 		return false
 	}
-	ok, reason, err := c.access.Review(ctx, r.host.Caller, r.obj.Namespace)
+	ok, reason, err := c.access.Review(ctx, hostOf(r), r.obj.Namespace)
 	if err != nil {
 		c.log.Error("checking a runner's host failed", "namespace", r.obj.Namespace, "runner", r.obj.Name, "host", r.obj.Spec.Host, "error", err)
 		r.accessRetryAt = now.Add(retryAfter)
 		c.recordAccess(ctx, r, *c.liveAccess(r, now))
 		return false
 	}
+	r.recheckAt = time.Time{}
+	if !ok && r.obj.Spec.ServiceAccount != "" {
+		r.recheckAt = now.Add(hostRecheck)
+	}
 	c.recordAccess(ctx, r, v1alpha1.HostAccess{Allowed: ok, Reason: reason, CheckedAt: *timePtr(now)})
 	return ok
+}
+
+// recheck reports whether the refused host of a runner bound to a
+// ServiceAccount is due to be checked again. A new leader checks it at once.
+func recheck(r *runner, now time.Time) bool {
+	ha := r.obj.Status.HostAccess
+	return r.obj.Spec.ServiceAccount != "" && ha != nil && !ha.Allowed && r.accessRetryAt.IsZero() && !now.Before(r.recheckAt)
 }
 
 // recordAccess writes a host check whose result changed.
@@ -247,17 +272,20 @@ func cancelReason(t *v1alpha1.AgentTask) string {
 
 // checkHosts records that a runner's host token expired, so its status says
 // why it gets no offer, and checks a refused host again once a failed check
-// is due to be retried.
+// is due to be retried. The refused host of a runner bound to a
+// ServiceAccount is checked again every hostRecheck.
 func (c *Coordinator) checkHosts(ctx context.Context, now time.Time) {
 	for _, r := range c.runners {
 		switch {
-		case r.host != nil && !now.Before(r.host.Expiry):
+		case r.obj.Spec.ServiceAccount == "" && r.host != nil && !now.Before(r.host.Expiry):
 			c.recordAccess(ctx, r, *c.liveAccess(r, now))
 		case !r.accessRetryAt.IsZero() && !now.Before(r.accessRetryAt):
 			r.accessRetryAt = time.Time{}
 			if ha := r.obj.Status.HostAccess; ha != nil && !ha.Allowed {
 				c.checkHost(ctx, r, now)
 			}
+		case recheck(r, now):
+			c.checkHost(ctx, r, now)
 		}
 	}
 }
@@ -360,6 +388,9 @@ func (c *Coordinator) next(now time.Time) time.Time {
 			at(r.host.Expiry)
 		}
 		at(r.accessRetryAt)
+		if recheck(r, r.recheckAt) {
+			at(r.recheckAt)
+		}
 	}
 	if queued {
 		// A reading going stale or a window starting again changes pace.

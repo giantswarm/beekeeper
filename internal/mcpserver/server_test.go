@@ -111,7 +111,7 @@ organizations:
 }
 
 func (f *fixture) serve(v auth.Verifier) {
-	f.handler = mcpserver.New(func() *coordinator.Coordinator { return f.c }, auth.NewAuthenticator(v, f.cfg, f.clk),
+	f.handler = mcpserver.New(func() *coordinator.Coordinator { return f.c }, auth.NewAuthenticator(v, nil, f.cfg, f.clk),
 		f.m, slog.New(slog.NewTextHandler(&f.log, nil)))
 }
 
@@ -230,7 +230,8 @@ func TestToolCalls(t *testing.T) {
 			"runner":"","host":"","harness":"","provider":"","subscription":"","heartbeatAge":null,
 			"progress":{"turns":0,"toolCalls":0,"pushes":0,"tokens":0},"firstPush":null,"result":null,"placements":0,"verified":false
 		}`, handle)},
-		{"register", f.member, coordinator.OpRegisterRunner, registerArgs, ""},
+		{"register", f.member, coordinator.OpRegisterRunner, registerArgs, `{"runner":"worker","created":true}`},
+		{"register again", f.member, coordinator.OpRegisterRunner, registerArgs, `{"runner":"worker","created":false}`},
 		{"list as member", f.member, coordinator.OpListRunners, listArgs, runnerList},
 		{"list as principal", f.principal, coordinator.OpListRunners, "{}", runnerList},
 		{"deregister", f.member, coordinator.OpDeregisterRunner, deregisterArgs, "{}"},
@@ -238,16 +239,6 @@ func TestToolCalls(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := f.success(t, tc.token, tc.tool, tc.args)
-			if tc.tool == coordinator.OpRegisterRunner {
-				key, ok := got["key"].(string)
-				if !ok || len(key) != 43 || got["runner"] != "worker" || len(got) != 2 {
-					t.Fatal("registration must return the runner and its key")
-				}
-				if strings.Contains(f.log.String(), key) {
-					t.Fatal("runner key appeared in the log")
-				}
-				return
-			}
 			var want map[string]any
 			if err := json.Unmarshal([]byte(tc.want), &want); err != nil {
 				t.Fatal(err)
@@ -261,16 +252,16 @@ func TestToolCalls(t *testing.T) {
 
 func TestCapacityNamesGateAndSlotUse(t *testing.T) {
 	f := newFixture(t)
-	got := f.success(t, f.member, coordinator.OpRegisterRunner, registerArgs)
-	ref, err := f.c.AuthenticateRunner(t.Context(), auth.HashRunnerKey(got["key"].(string)), auth.HostToken{
-		Caller: auth.Caller{Username: alice, Kind: auth.KindPerson}, Expiry: f.clk.Now().Add(time.Hour)})
+	f.success(t, f.member, coordinator.OpRegisterRunner, registerArgs)
+	ref, err := f.c.AuthenticateRunner(t.Context(), auth.Credential{
+		Caller: auth.Caller{Username: alice, Kind: auth.KindPerson}, Expiry: f.clk.Now().Add(time.Hour)}, "garden", "worker")
 	if err != nil {
 		t.Fatal(err)
 	}
 	if _, err := f.c.Connect(t.Context(), ref); err != nil {
 		t.Fatal(err)
 	}
-	got = f.success(t, f.principal, coordinator.OpCapacity, probeArgs)
+	got := f.success(t, f.principal, coordinator.OpCapacity, probeArgs)
 	if got["gate"] != "slot" || got["reason"] != "no runner with focus team:Blue has a free slot: worker 0/0" || got["available"] != false {
 		t.Fatalf("capacity = %v", got)
 	}

@@ -21,7 +21,7 @@ process waiting on its stream to Beekeeper.
 
 | Field | Meaning |
 |---|---|
-| `spec.host`, `spec.installation` | The host and the installation the runner is registered on. The runner's key is bound to both and to the namespace's organization. |
+| `spec.host`, `spec.installation` | The host and the installation the runner is registered on. |
 | `spec.kind` | `local`, `cluster` or `responder` (incident tasks only). |
 | `spec.slots` | How many sessions it runs at once. |
 | `spec.focus` | A board filter in GitHub's syntax, such as `team:Bumblebee`, matched against a task's fields. Empty matches every task. |
@@ -29,7 +29,8 @@ process waiting on its stream to Beekeeper.
 | `spec.harnesses` | The agent CLIs it can run, each logged in to a Subscription. |
 | `spec.capabilities` | What it can run beyond a harness, such as `docker` or `agentlab`. |
 | `spec.limits` | The pressure bounds for getting offers: load per CPU, free memory, free disk, the host's GitHub budget. |
-| `spec.keyHash` | The SHA-256 of the runner's key. The key is shown once, at registration. |
+| `spec.serviceAccount` | The ServiceAccount, in the runner's namespace, a cluster runner authenticates as. Without it, the runner authenticates as its host. A ServiceAccount is bound to at most one Runner per namespace. |
+| `spec.hostGroups` | A cluster runner's host's groups when they last registered it. Its host check uses them, with `spec.host`. |
 | `status.pressure` | The runner's latest report, including the host's busy flag. |
 | `status.hostAccess` | Beekeeper's latest check, before an offer, that the host may still use the organization's namespace. |
 

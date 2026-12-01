@@ -17,7 +17,6 @@ import (
 type client struct {
 	http *http.Client
 	cfg  Config
-	key  string
 }
 
 type responseError struct {
@@ -35,20 +34,28 @@ func isStatus(err error, code int) bool {
 	return errors.As(err, &res) && res.code == code
 }
 
-// hostTokenRefused reports a refusal of the host token itself, which a
-// renewed host token file ends.
-func hostTokenRefused(err error) bool {
+// tokenRefused returns the reason of a refusal of the runner's token or
+// registration, which a renewed token file or a registration ends.
+func tokenRefused(err error) (string, bool) {
 	var res *responseError
-	return errors.As(err, &res) && res.code == http.StatusForbidden && res.reason == api.ReasonHostTokenInvalid
+	if !errors.As(err, &res) || res.code != http.StatusForbidden {
+		return "", false
+	}
+	switch res.reason {
+	case api.ReasonTokenInvalid, api.ReasonTokenExpired, api.ReasonNotRegistered:
+		return res.reason, true
+	}
+	return "", false
 }
 
 func retryable(err error) bool {
 	var res *responseError
-	return !errors.As(err, &res) || res.code >= 500 || res.code == http.StatusTooManyRequests || hostTokenRefused(err)
+	_, refused := tokenRefused(err)
+	return !errors.As(err, &res) || res.code >= 500 || res.code == http.StatusTooManyRequests || refused
 }
 
 func (c client) request(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
-	token, err := ReadCredential(c.cfg.HostTokenFile)
+	token, err := ReadCredential(c.cfg.TokenFile)
 	if err != nil {
 		return nil, err
 	}
@@ -56,8 +63,8 @@ func (c client) request(ctx context.Context, method, path string, body io.Reader
 	if err != nil {
 		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+c.key)
-	req.Header.Set(api.HostTokenHeader, token)
+	req.Header.Set("Authorization", "Bearer "+token)
+	req.Header.Set(api.RunnerHeader, c.cfg.Organization+"/"+c.cfg.Name)
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}

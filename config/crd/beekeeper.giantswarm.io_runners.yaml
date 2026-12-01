@@ -23,6 +23,9 @@ spec:
     - jsonPath: .spec.kind
       name: Kind
       type: string
+    - jsonPath: .spec.serviceAccount
+      name: ServiceAccount
+      type: string
     - jsonPath: .spec.slots
       name: Slots
       type: integer
@@ -58,7 +61,10 @@ spec:
           metadata:
             type: object
           spec:
-            description: RunnerSpec is what a runner's host registered.
+            description: |-
+              RunnerSpec is what a runner's host registered. A cluster runner bound to
+              a ServiceAccount sends its own offer: its slots, focus, purposes,
+              harnesses, capabilities and limits.
             properties:
               capabilities:
                 description: |-
@@ -102,16 +108,19 @@ spec:
                   the host.
                 minLength: 1
                 type: string
+              hostGroups:
+                description: |-
+                  HostGroups are the host's groups when they last registered the
+                  runner. A cluster runner's host check uses them. A runner without a
+                  ServiceAccount leaves them empty: its host check uses the host's
+                  token.
+                items:
+                  type: string
+                type: array
               installation:
                 description: Installation is the installation the runner is registered
                   on.
                 minLength: 1
-                type: string
-              keyHash:
-                description: |-
-                  KeyHash is the SHA-256 of the runner's key, in hex. The key itself is
-                  shown once, at registration, and never stored.
-                pattern: ^[0-9a-f]{64}$
                 type: string
               kind:
                 default: local
@@ -154,6 +163,15 @@ spec:
                 items:
                   type: string
                 type: array
+              serviceAccount:
+                description: |-
+                  ServiceAccount is the ServiceAccount, in the runner's namespace, that
+                  a cluster runner authenticates as. Without it, the runner
+                  authenticates as its host. A ServiceAccount is bound to at most one
+                  Runner per namespace.
+                maxLength: 253
+                pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?(\.[a-z0-9]([-a-z0-9]*[a-z0-9])?)*$
+                type: string
               slots:
                 description: Slots is how many sessions the runner runs at once.
                 format: int32
@@ -162,7 +180,6 @@ spec:
             required:
             - host
             - installation
-            - keyHash
             - slots
             type: object
           status:

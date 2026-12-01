@@ -56,7 +56,7 @@ var (
 	capacityTool = newTool(coordinator.OpCapacity, "Check placement for a proposed task and see which gate holds it.",
 		readOnly, kindArg, fieldsArg, mcp.WithString("class", classes, mcp.DefaultString("starting")), capabilitiesArg, mcp.WithString("harness"))
 	taskTool     = newTool(coordinator.OpTask, "Read a task's placement, progress and outcome.", readOnly, handleArg)
-	registerTool = newTool(coordinator.OpRegisterRunner, "Register a runner as its host and receive its key.",
+	registerTool = newTool(coordinator.OpRegisterRunner, "Register your runner as its host, or update it.",
 		mcp.WithString("organization", mcp.Required()), mcp.WithString("name", mcp.Required()),
 		mcp.WithString("kind", mcp.Enum("local", "cluster", "responder")), mcp.WithInteger("slots", mcp.Required(), mcp.Min(0)),
 		mcp.WithString("focus"), mcp.WithArray("purposes", mcp.WithStringItems()), capabilitiesArg,
@@ -66,8 +66,8 @@ var (
 		mcp.WithObject("limits", mcp.Properties(map[string]any{
 			"maxLoad": map[string]any{schemaType: "number"}, "minFreeMemory": stringType, "minFreeDisk": stringType,
 			"minGitHubRemaining": map[string]any{schemaType: "integer"},
-		})), mcp.WithBoolean("replace", mcp.Description("Rotate the key of your existing runner with this name.")))
-	deregisterTool = newTool(coordinator.OpDeregisterRunner, "Deregister your runner and revoke its key.",
+		})), mcp.WithString("serviceAccount", mcp.Description("The ServiceAccount, in the organization's namespace, a cluster runner authenticates as.")))
+	deregisterTool = newTool(coordinator.OpDeregisterRunner, "Deregister your runner.",
 		mcp.WithInputSchema[runnerapi.DeregisterRequest]())
 	listTool = newTool(coordinator.OpListRunners, "List runners in your organization.",
 		readOnly, mcp.WithString("organization", mcp.Description("Required for people. Defaults to the principal's organization.")))
