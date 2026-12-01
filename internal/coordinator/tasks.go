@@ -130,7 +130,7 @@ func (c *Coordinator) Cancel(ctx context.Context, caller auth.Caller, handle, re
 		return ref(t), nil
 	}
 	if reason == "" {
-		reason = "canceled by the run"
+		reason = "canceled by the workflow"
 	}
 	now := c.clock.Now()
 	requested := func(o *v1alpha1.AgentTask) {
@@ -198,7 +198,7 @@ type ProgressView struct {
 	Tokens    int64 `json:"tokens"`
 }
 
-// TaskView is the task source a run follows.
+// TaskView is the task source a workflow follows.
 type TaskView struct {
 	Handle       string             `json:"handle"`
 	State        v1alpha1.TaskPhase `json:"state"`

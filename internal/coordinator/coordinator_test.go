@@ -294,7 +294,7 @@ func TestCancel(t *testing.T) {
 		}
 		e.disconnect(r)
 		e.step(lease)
-		if v := e.task(bumblebee, h); v.State != v1alpha1.TaskCanceled || v.Reason != "canceled by the run" {
+		if v := e.task(bumblebee, h); v.State != v1alpha1.TaskCanceled || v.Reason != "canceled by the workflow" {
 			t.Errorf("task = %+v", v)
 		}
 	})

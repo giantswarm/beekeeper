@@ -6,7 +6,7 @@
 //
 // The rules:
 //
-//   - Order: class (incident, repair, continuing, starting), then the run's
+//   - Order: class (incident, repair, continuing, starting), then the task's
 //     priority (lower first, unset last), then age (older first).
 //   - Matching: a runner of the task's organization that is connected, whose
 //     host may still work, whose purposes take the task's kind, whose focus

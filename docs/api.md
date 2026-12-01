@@ -1,15 +1,15 @@
 # Beekeeper's API
 
-Beekeeper keeps an organization's agents working. A run offers an agent task
-("implement issue X in repo Y with this context"), and Beekeeper places it on a
-runner of the same organization that may and can run it, keeps its session
-alive and reports how it went. Beekeeper knows nothing about pull requests or
-boards.
+Beekeeper keeps an organization's agents working. A muster Workflow offers an
+agent task ("implement issue X in repo Y with this context"), and Beekeeper
+places it on a runner of the same organization that may and can run it, keeps
+its session alive and reports how it went. Beekeeper knows nothing about pull
+requests or boards.
 
 Its state is four custom resources in the group `beekeeper.giantswarm.io`,
 version `v1alpha1`. Each lives in its organization's namespace. Beekeeper
-writes them; people and runs reach them through Beekeeper's tools, which check
-who calls. The Go types are in [`api/v1alpha1`](../api/v1alpha1), and the
+writes them; people and workflows reach them through Beekeeper's tools, which
+check who calls. The Go types are in [`api/v1alpha1`](../api/v1alpha1), and the
 generated CustomResourceDefinitions in [`config/crd`](../config/crd).
 
 ## Runner
@@ -35,20 +35,20 @@ process waiting on its stream to Beekeeper.
 
 ## AgentTask
 
-A piece of agent work a run offered. The run follows its status.
+A piece of agent work a workflow offered. The workflow follows its status.
 
 | Field | Meaning |
 |---|---|
-| `spec.key` | The run's idempotency key: offering it again returns the same task. |
+| `spec.key` | The offer's idempotency key: offering it again returns the same task. |
 | `spec.kind`, `spec.class` | The work (`implement`, `review`, …) and its class: `incident`, `repair`, `continuing` or `starting`. |
-| `spec.priority` | The run's priority, lower first. |
+| `spec.priority` | The task's priority, lower first. |
 | `spec.subject`, `spec.repo`, `spec.branch` | What the task is about and where the session works. |
 | `spec.fields` | The subject's board fields, matched against runners' focus. |
 | `spec.requires` | Capabilities, and optionally a harness, the runner must have. |
 | `spec.prefer` | A runner, a provider, a provider to avoid, and capabilities that go first among runners that fit. |
 | `spec.context` | A `bk1.` reference from `context_bundle` travels with its assembled contents in the runner offer. The runner resolves other references through its host’s `contextFiles` map. |
 | `spec.deadline` | The latest time a session may start. |
-| `status.phase` | `Queued`, `Offered`, `Started`, `Running`, then one outcome: `Succeeded`, `Failed`, `Lost` (the heartbeat lease expired) or `Canceled`. An ended task never changes again: retries are new tasks, which the run decides on. |
+| `status.phase` | `Queued`, `Offered`, `Started`, `Running`, then one outcome: `Succeeded`, `Failed`, `Lost` (the heartbeat lease expired) or `Canceled`. An ended task never changes again: retries are new tasks, which the workflow decides on. |
 | `status.reason` | While queued, why it waits, naming the gate with its numbers, such as `no free slot with docker`. Once failed, why. |
 | `status.runner`, `status.harness`, `status.subscription`, `status.provider` | Where it runs. |
 | `status.progress`, `status.result` | Turns, tool calls, pushes and tokens; then the session's summary, commits, findings and questions. |

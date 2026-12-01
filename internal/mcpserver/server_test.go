@@ -226,7 +226,7 @@ func TestToolCalls(t *testing.T) {
 		{"cancel", f.principal, coordinator.OpCancelTask, handleArg,
 			fmt.Sprintf(`{"handle":%q,"state":"Canceled"}`, handle)},
 		{"task source", f.principal, coordinator.OpTask, handleArg, fmt.Sprintf(`{
-			"handle":%q,"state":"Canceled","outcome":"canceled","ended":true,"reason":"canceled by the run",
+			"handle":%q,"state":"Canceled","outcome":"canceled","ended":true,"reason":"canceled by the workflow",
 			"runner":"","host":"","harness":"","provider":"","subscription":"","heartbeatAge":null,
 			"progress":{"turns":0,"toolCalls":0,"pushes":0,"tokens":0},"firstPush":null,"result":null,"placements":0,"verified":false
 		}`, handle)},

@@ -36,7 +36,7 @@ or the network: it comes from the configuration.
   SubjectAccessReview still allows the host, and records the result in the
   runner's `status.hostAccess`. A newer token for a refused host checks the
   host again at once.
-- An organization's principal (the identity its runs offer tasks as) never
+- An organization's principal (the identity its workflows offer tasks as) never
   starts a session and has no runner endpoint.
 
 ## Endpoints

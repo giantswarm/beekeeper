@@ -15,8 +15,8 @@ by the configured OIDC issuer for Beekeeper's audience.
 | `deregister_runner` | Runner's host with current membership | Supply `organization` and `runner` to revoke the key and remove the runner. Returns `{}`. |
 | `list_runners` | Organization member or its principal | People supply `organization`. A principal can omit it. Returns `count` and a `runners` array with name, host, slots, used slots, focus, purposes, harnesses, capabilities, connection state and last seen time. |
 
-A run uses its organization's Dex client credentials. The verified token
-selects its organization. A person connecting through muster uses a token
+A muster Workflow calls with its organization's Dex client credentials. The
+verified token selects its organization. A person connecting through muster uses a token
 exchanged for Beekeeper's audience. Beekeeper checks namespace membership
 with a SubjectAccessReview. A member calling a principal-only tool receives
 an MCP error. The refusal increments `beekeeper_refusals_total` and produces
