@@ -2,6 +2,7 @@ package runner
 
 import (
 	"log/slog"
+	"net/http"
 	"testing"
 	"testing/synctest"
 	"time"
@@ -19,7 +20,7 @@ func TestTokenBackoffCapsAtOneMinute(t *testing.T) {
 			4 * time.Second, 8 * time.Second, 16 * time.Second, 32 * time.Second, time.Minute, time.Minute,
 		} {
 			start := time.Now()
-			delay = p.waitForToken(t.Context(), w, "token_expired", delay)
+			delay = p.waitForToken(t.Context(), w, &responseError{code: http.StatusForbidden, reason: "token_expired"}, delay)
 			if got := time.Since(start); got != want {
 				t.Fatalf("waited %v, want %v", got, want)
 			}

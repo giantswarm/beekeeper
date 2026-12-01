@@ -121,7 +121,14 @@ runner stays up, warns once and retries at intervals up to one minute.
   ServiceAccount and Pod still exist.
 - `not_registered`: no runner of the configured `organization` and `name`
   is registered, or a cluster runner's Runner is bound to another
-  ServiceAccount. Register it ([the runner API](runner-api.md#register-and-deregister)).
+  ServiceAccount. A runner with an `offer` registers itself again; a cluster
+  runner's host binds it with `beekeeper runner register --service-account`
+  ([Run a Beekeeper runner](runner.md#a-cluster-runner)).
+
+A runner with a `login` logs "the host's login lapsed" when the issuer
+refuses to refresh it, for example after the refresh token's lifetime. Its
+host runs `beekeeper runner login --config <file>` again, which wakes the
+runner at once.
 
 ## How the coordinator works
 

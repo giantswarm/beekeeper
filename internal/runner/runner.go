@@ -37,20 +37,25 @@ type process struct {
 }
 
 // Run holds one stream until ctx ends. Sessions belong to the process and
-// keep reporting across stream reconnects and coordinator handoffs.
+// keep reporting across stream reconnects and coordinator handoffs. A
+// runner with an offer registers it first, and again after a refusal with
+// not_registered.
 func Run(ctx context.Context, cfg Config, exec executor.Executor, log *slog.Logger) error {
 	if err := cfg.validate(); err != nil {
 		return err
 	}
+	c, err := newClient(cfg)
+	if err != nil {
+		return err
+	}
+	defer c.http.CloseIdleConnections()
 	w, err := cfg.watch()
 	if err != nil {
 		return err
 	}
 	defer func() { _ = w.Close() }()
-	httpClient := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
-	defer httpClient.CloseIdleConnections()
 	p := &process{
-		client: client{httpClient, cfg}, executor: exec, log: log,
+		client: c, executor: exec, log: log,
 		observations: observations{usage: make(map[string]time.Time)}, tasks: make(map[string]*session),
 	}
 	ctx, stop := context.WithCancel(ctx)
@@ -63,10 +68,18 @@ func Run(ctx context.Context, cfg Config, exec executor.Executor, log *slog.Logg
 	}
 	delay := initialReconnectDelay
 	var tokenDelay time.Duration
+	register := cfg.Offer != nil
 	for ctx.Err() == nil {
+		var err error
+		if register {
+			err = p.register(ctx)
+			register = err != nil
+		}
 		// Publish before connecting. An old pressure snapshot must not open
 		// placement before the host's current busy flag reaches the leader.
-		err := p.observations.publish(ctx, p.client)
+		if err == nil {
+			err = p.observations.publish(ctx, p.client)
+		}
 		if err == nil {
 			var connected bool
 			connected, err = p.stream(ctx, w)
@@ -79,7 +92,12 @@ func Run(ctx context.Context, cfg Config, exec executor.Executor, log *slog.Logg
 			break
 		}
 		if reason, ok := tokenRefused(err); ok {
-			tokenDelay = p.waitForToken(ctx, w, reason, tokenDelay)
+			if reason == api.ReasonNotRegistered {
+				// A runner registered anew has no pressure or readings yet.
+				p.observations.forget()
+				register = cfg.Offer != nil
+			}
+			tokenDelay = p.waitForToken(ctx, w, err, tokenDelay)
 			continue
 		}
 		if !retryable(err) {
@@ -95,13 +113,20 @@ func Run(ctx context.Context, cfg Config, exec executor.Executor, log *slog.Logg
 	return nil
 }
 
-// waitForToken waits until the token file is replaced or the delay ends,
-// and returns the delay used for this refusal. A successful connection
-// resets it to zero, so each refusal episode logs once.
-func (p *process) waitForToken(ctx context.Context, w *fsnotify.Watcher, reason string, previous time.Duration) time.Duration {
+// waitForToken waits until the token or login file is replaced or the
+// delay ends, and returns the delay used for this refusal. A successful
+// connection resets it to zero, so each refusal episode logs once.
+func (p *process) waitForToken(ctx context.Context, w *fsnotify.Watcher, refusal error, previous time.Duration) time.Duration {
 	delay := min(2*previous, time.Minute)
 	if previous == 0 {
-		p.log.Warn("runner refused, waiting for a new token or its registration", "reason", reason, "tokenFile", p.cfg.TokenFile)
+		switch reason, _ := tokenRefused(refusal); {
+		case reason == reasonLoginRequired:
+			p.log.Warn("the host's login lapsed: run `beekeeper runner login --config "+p.cfg.path+"`", "error", refusal)
+		case p.cfg.Login != nil:
+			p.log.Warn("runner refused, waiting for a new login or its registration", "reason", reason, "loginFile", p.cfg.Login.File)
+		default:
+			p.log.Warn("runner refused, waiting for a new token or its registration", "reason", reason, "tokenFile", p.cfg.TokenFile)
+		}
 		delay = initialReconnectDelay
 	}
 	timeout := time.After(delay)
@@ -112,7 +137,7 @@ func (p *process) waitForToken(ctx context.Context, w *fsnotify.Watcher, reason 
 		case err := <-w.Errors:
 			p.log.Debug("retrying after file watcher error", "error", err)
 		case event := <-w.Events:
-			if !fileChanged(event, p.cfg.TokenFile) {
+			if !fileChanged(event, p.cfg.credentialFile()) {
 				continue
 			}
 		}

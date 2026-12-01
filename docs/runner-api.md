@@ -91,7 +91,10 @@ Terms:
 
 ### Register and deregister
 
-Registering creates a runner or updates the registered one.
+Registering creates a runner or updates the registered one. A runner with an
+`offer` registers it when it starts, and `beekeeper runner register` and
+`beekeeper runner deregister` send these requests with the host's login
+([Run a Beekeeper runner](runner.md#register-and-deregister)).
 
 - The installation comes from the configuration, the host from the token.
   The name is a DNS label, `kind` is `local` (the default), `cluster` or
@@ -100,7 +103,7 @@ Registering creates a runner or updates the registered one.
   harness's `provider`, which it then needs.
 - A member creates or updates their own runner. Another host's runner of
   the same name is a `409`. The member's registration replaces the whole
-  spec.
+  spec, except the offer of a runner bound to a ServiceAccount.
 - `serviceAccount` binds a runner of kind `cluster` to a ServiceAccount, a
   DNS subdomain, in the organization's namespace. A ServiceAccount is bound
   to at most one Runner per namespace: a second is a `409`. Binding it
@@ -111,6 +114,11 @@ Registering creates a runner or updates the registered one.
   `limits`. It cannot create a runner, nor change its host, kind or
   ServiceAccount. A ServiceAccount no runner of that name is bound to is a
   `403` with reason `not_registered`.
+- That offer is the runner's. A member who updates a Runner bound to a
+  ServiceAccount changes its `kind` and `serviceAccount` and records their
+  groups again; the Runner keeps its offer, and no Subscription of the
+  member's harnesses is created. A member's offer applies to a cluster
+  runner only when they create it.
 - Deregistering deletes the Runner and closes its stream. Its offered tasks
   go back to `Queued`; its started ones end `Lost` with `runner
   deregistered`. Its host may deregister it with their own token, if they

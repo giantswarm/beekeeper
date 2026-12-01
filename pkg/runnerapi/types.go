@@ -70,8 +70,9 @@ type Harness struct {
 // of the organization, with their own token, creates or updates their
 // runner and becomes its host. A cluster runner's ServiceAccount updates
 // only the offer of the runner bound to it: slots, focus, purposes,
-// harnesses, capabilities and limits. The installation comes from
-// Beekeeper's configuration.
+// harnesses, capabilities and limits. That offer is the runner's: a member
+// who updates a runner bound to a ServiceAccount keeps it. The installation
+// comes from Beekeeper's configuration.
 type RegisterRequest struct {
 	Organization string                  `json:"organization"`
 	Name         string                  `json:"name"`

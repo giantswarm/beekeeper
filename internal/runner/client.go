@@ -11,22 +11,52 @@ import (
 	"strings"
 	"time"
 
+	"github.com/giantswarm/beekeeper/internal/runner/login"
 	api "github.com/giantswarm/beekeeper/pkg/runnerapi"
 )
+
+// reasonLoginRequired is a host whose login lapsed: a new login ends it.
+const reasonLoginRequired = "login_required"
 
 type client struct {
 	http *http.Client
 	cfg  Config
+	// bearer is the runner's current token for Beekeeper.
+	bearer func(context.Context) (string, error)
 }
 
+func newClient(cfg Config) (client, error) {
+	c := client{
+		http: &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }},
+		cfg:  cfg,
+	}
+	if cfg.Login == nil {
+		c.bearer = func(context.Context) (string, error) { return ReadCredential(cfg.TokenFile) }
+		return c, nil
+	}
+	source, err := login.NewSource(*cfg.Login)
+	if err != nil {
+		return client{}, err
+	}
+	c.bearer = source.Token
+	return c, nil
+}
+
+// responseError is a response that isn't a success, with its problem's
+// detail and reason.
 type responseError struct {
 	path   string
 	code   int
 	reason string
+	detail string
 }
 
 func (e *responseError) Error() string {
-	return fmt.Sprintf("%s returned %d %s", e.path, e.code, http.StatusText(e.code))
+	msg := fmt.Sprintf("%s returned %d %s", e.path, e.code, http.StatusText(e.code))
+	if e.detail != "" {
+		msg += ": " + e.detail
+	}
+	return msg
 }
 
 func isStatus(err error, code int) bool {
@@ -35,8 +65,12 @@ func isStatus(err error, code int) bool {
 }
 
 // tokenRefused returns the reason of a refusal of the runner's token or
-// registration, which a renewed token file or a registration ends.
+// registration, which a renewed token file, a new login or a registration
+// ends.
 func tokenRefused(err error) (string, bool) {
+	if errors.Is(err, login.ErrLoginRequired) {
+		return reasonLoginRequired, true
+	}
 	var res *responseError
 	if !errors.As(err, &res) || res.code != http.StatusForbidden {
 		return "", false
@@ -55,7 +89,7 @@ func retryable(err error) bool {
 }
 
 func (c client) request(ctx context.Context, method, path string, body io.Reader) (*http.Response, error) {
-	token, err := ReadCredential(c.cfg.TokenFile)
+	token, err := c.bearer(ctx)
 	if err != nil {
 		return nil, err
 	}
@@ -75,11 +109,13 @@ func (c client) request(ctx context.Context, method, path string, body io.Reader
 	if resp.StatusCode/100 != 2 {
 		defer func() { _ = resp.Body.Close() }()
 		refusal := &responseError{path: path, code: resp.StatusCode}
-		if resp.StatusCode == http.StatusForbidden {
-			var problem struct {
-				Reason string `json:"reason"`
-			}
-			if json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&problem) == nil {
+		var problem struct {
+			Detail string `json:"detail"`
+			Reason string `json:"reason"`
+		}
+		if json.NewDecoder(io.LimitReader(resp.Body, 1<<16)).Decode(&problem) == nil {
+			refusal.detail = problem.Detail
+			if resp.StatusCode == http.StatusForbidden {
 				refusal.reason = problem.Reason
 			}
 		}

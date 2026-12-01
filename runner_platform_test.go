@@ -86,7 +86,7 @@ func TestPlatformExecutorFactory(t *testing.T) {
 			t.Fatal("invalid fixture CA")
 		}
 		x509.SetFallbackRoots(roots)
-		if code := runRunner([]string{"--executor", "platform", "--config", path}, os.Stderr); code != 0 {
+		if code := runRunner([]string{"--executor", "platform", "--config", path}, os.Stdout, os.Stderr); code != 0 {
 			t.Fatalf("platform runner exited with code %d", code)
 		}
 		return

@@ -40,7 +40,7 @@ func (o *observations) publish(ctx context.Context, c client) error {
 	if next.Pressure == nil {
 		return errors.New("readingsFile requires a pressure observation")
 	}
-	token, err := ReadCredential(c.cfg.TokenFile)
+	token, err := c.bearer(ctx)
 	if err != nil {
 		return err
 	}
@@ -65,6 +65,12 @@ func (o *observations) publish(ctx context.Context, c client) error {
 	return nil
 }
 
+// forget makes the next publish send every observation again.
+func (o *observations) forget() {
+	o.pressure, o.token = nil, ""
+	clear(o.usage)
+}
+
 func fileChanged(e fsnotify.Event, path string) bool {
 	// Kubernetes projected volumes rotate their ..data symlink, leaving
 	// each visible file's own symlink in place.
@@ -72,7 +78,7 @@ func fileChanged(e fsnotify.Event, path string) bool {
 }
 
 func (c Config) inputEvent(e fsnotify.Event) bool {
-	return fileChanged(e, c.TokenFile) || fileChanged(e, c.ReadingsFile)
+	return fileChanged(e, c.credentialFile()) || fileChanged(e, c.ReadingsFile)
 }
 
 func (c Config) watch() (*fsnotify.Watcher, error) {
@@ -80,7 +86,7 @@ func (c Config) watch() (*fsnotify.Watcher, error) {
 	if err != nil {
 		return nil, err
 	}
-	for _, dir := range []string{filepath.Dir(c.TokenFile), filepath.Dir(c.ReadingsFile)} {
+	for _, dir := range []string{filepath.Dir(c.credentialFile()), filepath.Dir(c.ReadingsFile)} {
 		if err := w.Add(dir); err != nil {
 			_ = w.Close()
 			return nil, err

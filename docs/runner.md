@@ -1,37 +1,121 @@
 # Run a Beekeeper runner
 
-A runner names the registered runner it is and reads its bearer from a
-token file on every request ([who calls](runner-api.md#who-calls)).
+A runner is a registered runner of an organization. It authenticates as its
+host, the person who registered it, or as its ServiceAccount
+([who calls](runner-api.md#who-calls)).
+
+## A local runner
+
+A local runner runs on its host's machine and authenticates as its host. It
+logs the host in at the issuer Beekeeper trusts, and registers its offer
+when it starts:
 
 ```yaml
 serverURL: https://beekeeper.example.org
 organization: example
 name: laptop
-tokenFile: beekeeper.token
+login:
+  issuerURL: https://dex.example.org
+  clientID: beekeeper-runner
+  scopes: [openid, offline_access, email, profile, groups, "audience:server:client_id:beekeeper"]
+  redirectURLs: [http://localhost:8000, http://localhost:18000]
+offer:
+  slots: 2
+  focus: team:Example
+  harnesses:
+    - {name: claude, subscription: claude-work, provider: anthropic}
+  capabilities: [docker]
 readingsFile: readings.yaml
 ```
 
 File paths are relative to the configuration file. HTTPS uses the system trust
-store. A loopback server may use HTTP. Replace the token file, atomically,
-before the token expires: the runner reads it on every request and wakes when
-it changes.
+store. A loopback server may use HTTP.
 
-## A local runner
+- `login.issuerURL` is Beekeeper's `oidc.issuerURL`. `login.clientID` is a
+  public client of the issuer: it has no secret, and it allows the redirect
+  URLs.
+- The host's ID token must be for Beekeeper's audience (`oidc.audience`).
+  Dex issues one for a cross-client scope,
+  `audience:server:client_id:<oidc.audience>`, if Beekeeper's client lists
+  the runner's client in its `trustedPeers`. Other issuers may refuse a
+  scope they don't know, so the runner adds none: without `scopes`, it
+  requests `openid`, `offline_access`, `email`, `profile` and `groups`.
+- `login.redirectURLs` are loopback URLs with a port. The login listens on
+  the first whose port is free; `localhost` listens on `127.0.0.1` and, if
+  the machine has it, `::1`.
+- `login.file` keeps the login, by default `login.json`. `login.caFile`
+  trusts a CA for the issuer besides the system's.
+- `offer` is the runner's registration without its organization and name:
+  `kind`, `slots`, `focus`, `purposes`, `harnesses`, `capabilities` and
+  `limits` ([register](runner-api.md#register-and-deregister)).
 
-A local runner authenticates as its host. Register it once with the host's
-own token ([register](runner-api.md#register-and-deregister)), then write the
-host's current Beekeeper-audience ID token to `tokenFile`, readable only by
-the host. Anything that holds that token can act as the host's runners.
+Log the host in once:
+
+```sh
+beekeeper runner login --config runner.yaml
+```
+
+The command prints a URL and opens it in a browser; with `--no-browser` it
+only prints it. The host logs in at the issuer, and the issuer sends the
+browser back to the command. The command keeps the host's ID token and
+refresh token in `login.file`, which only the host can read, and prints no
+token. It gives up after five minutes.
+
+Then run the runner, for example as a user service:
+
+```ini
+# ~/.config/systemd/user/beekeeper-runner.service
+[Unit]
+Description=Beekeeper runner
+
+[Service]
+ExecStart=beekeeper runner --config %h/.config/beekeeper/runner.yaml --executor local
+Restart=on-failure
+
+[Install]
+WantedBy=default.target
+```
+
+```sh
+systemctl --user enable --now beekeeper-runner
+```
+
+The runner registers its offer when it starts, as its host, and again after
+the coordinator refuses it with `not_registered`. A runner without `offer`
+doesn't register: register it another way first.
+
+The runner's bearer is the host's ID token. The runner refreshes the login
+when the token expires within five minutes. Runners that share a login file
+refresh it in turn, under a lock on `<file>.lock`, since the issuer may
+refuse a refresh token that was used once.
+
+The login lasts as long as the issuer's refresh token: with Dex, its
+absolute lifetime (`expiry.refreshTokens.absoluteLifetime`). Then, or when
+the issuer refuses the refresh, the runner logs once that the host's login
+lapsed and waits. Run `beekeeper runner login` again: the new login wakes
+the runner at once. An issuer that doesn't answer is tried again.
+
+Anything that holds the login can act as the host's runners. Keep it
+readable only by the host.
+
+A local runner can also read its host's ID token from a file: set
+`tokenFile` in place of `login`. Replace the file, atomically, before the
+token expires. The runner reads it on every request and wakes when it
+changes.
 
 ## A cluster runner
 
-A cluster runner authenticates as its ServiceAccount. The host registers it
-once, with their own token, as `kind: cluster` bound to a ServiceAccount in
-the organization's namespace:
+A cluster runner runs in a cluster and authenticates as its ServiceAccount.
+Its host binds it once, with their own login, as `kind: cluster` bound to a
+ServiceAccount in the organization's namespace:
 
-```json
-{"organization": "example", "name": "builder", "kind": "cluster", "serviceAccount": "beekeeper-runner", "slots": 2}
+```sh
+beekeeper runner register --config runner.yaml --name builder --service-account beekeeper-runner
 ```
+
+`runner.yaml` is the host's own configuration, with its `login`. The command
+registers the runner `builder` of that organization. The runner registers
+its own offer when it starts, and keeps it when its host binds it again.
 
 The runner runs in a Deployment in that namespace whose pod mounts a
 projected ServiceAccount token for Beekeeper's audience (`oidc.audience`).
@@ -56,15 +140,45 @@ spec:
               path: token
 ```
 
-Set `tokenFile: /var/run/secrets/beekeeper/token` in the runner's
-configuration. The runner reaches Beekeeper at the same `serverURL` as other
-runners. As its ServiceAccount, it may update its own offer with
-`POST /register` and deregister itself.
+Its configuration reads that token and carries the offer:
+
+```yaml
+serverURL: https://beekeeper.example.org
+organization: example
+name: builder
+tokenFile: /var/run/secrets/beekeeper/token
+offer:
+  kind: cluster
+  slots: 4
+  capabilities: [docker]
+readingsFile: /var/lib/beekeeper/readings.yaml
+```
+
+The runner reaches Beekeeper at the same `serverURL` as other runners. Until
+its host binds it, its registration is refused with `not_registered`, and it
+waits and tries again. As its ServiceAccount, it may update only its own
+offer, and deregister itself.
 
 A cluster runner holds no person's token. Its host check uses the host's
 identity as of their last registration of the runner, so the host registers
 it again after their groups change. A refused host is checked again every
 minute.
+
+## Register and deregister
+
+```sh
+beekeeper runner register --config runner.yaml [--name <name>] [--kind <kind>] [--service-account <name>]
+beekeeper runner deregister --config runner.yaml [--name <name>]
+```
+
+Both use the configuration's credential, normally the host's login, and the
+configuration's organization. `register` sends the configuration's name and
+offer; `--name` and `--kind` replace them, and `--service-account` binds a
+cluster runner without an offer. `deregister` deregisters the
+configuration's runner, or `--name`. Each prints one line, `registered`,
+`updated` or `deregistered`, or exits non-zero with the coordinator's
+reason. A running runner with an offer registers itself again: stop it
+before you deregister it.
 
 ## Executors
 
@@ -174,16 +288,16 @@ usage:
 advertised at registration. Publish only observed values. The runner watches
 the directory for file replacement, posts changed pressure to `/runner/v1/status`
 and sends each newer subscription reading to `/runner/v1/usage`. Replacing
-`tokenFile` refreshes the coordinator's copy of a local runner's host token
-even while the runner is idle.
+`tokenFile`, or a refreshed login, refreshes the coordinator's copy of a
+local runner's host token even while the runner is idle.
 
 ## Sessions and reconnects
 
 If the coordinator refuses the runner with `token_invalid`, `token_expired` or
 `not_registered`, the runner stays up and logs one warning with the reason and
-the `tokenFile` path. It retries with exponential backoff up to one minute.
-Renew the token in that file to trigger an immediate reconnect; a
-registration is picked up by the next retry. The runner receives no offers
+the `tokenFile` or `loginFile` path. It retries with exponential backoff up to
+one minute. Renew the token in that file, or log in again, to trigger an
+immediate reconnect; a registration is picked up by the next retry. The runner receives no offers
 while it is refused. Running sessions keep retrying their reports and stop
 only when their lease runs out without one accepted. Any other refusal, such
 as `runner_mismatch`, stops the runner.
@@ -207,4 +321,4 @@ Local and fake sessions end with the runner process. Their tasks become
 The command's executor registry constructs the selected executor on the host.
 When wiring a local or platform executor, its factory supplies clients authenticated
 as that host with the credentials for each target service. The runner's
-`tokenFile` authenticates only requests to the coordinator.
+`tokenFile` or `login` authenticates only requests to the coordinator.

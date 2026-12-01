@@ -1,8 +1,11 @@
 // beekeeper keeps an organization's agents working: muster Workflows offer
 // it agent tasks, and it places each on a runner that may and can run it.
 //
-//	beekeeper serve --config <file>    the coordinator and the runner API
-//	beekeeper runner --config <file>   run sessions on this host
+//	beekeeper serve --config <file>              the coordinator and the runner API
+//	beekeeper runner --config <file>             run sessions on this host
+//	beekeeper runner login --config <file>       log the runner's host in
+//	beekeeper runner register --config <file>    register a runner
+//	beekeeper runner deregister --config <file>  deregister a runner
 package main
 
 import (
@@ -22,15 +25,20 @@ import (
 )
 
 const usage = `Usage:
-  beekeeper serve --config <file>    run the coordinator and the runner API
-  beekeeper runner --config <file>   run sessions on this host
+  beekeeper serve --config <file>              run the coordinator and the runner API
+  beekeeper runner --config <file>             run sessions on this host
+  beekeeper runner login --config <file>       log the runner's host in
+  beekeeper runner register --config <file>    register a runner
+  beekeeper runner deregister --config <file>  deregister a runner
+
+Run "beekeeper runner --help" for the runner commands' flags.
 `
 
 func main() {
-	os.Exit(run(os.Args[1:], os.Stderr))
+	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
-func run(args []string, stderr io.Writer) int {
+func run(args []string, stdout, stderr io.Writer) int {
 	if len(args) == 0 {
 		_, _ = fmt.Fprint(stderr, usage)
 		return 2
@@ -39,7 +47,7 @@ func run(args []string, stderr io.Writer) int {
 	case "serve":
 		return serve(args[1:], stderr)
 	case "runner":
-		return runRunner(args[1:], stderr)
+		return runRunner(args[1:], stdout, stderr)
 	case "help", "-h", "-help", "--help":
 		_, _ = fmt.Fprint(stderr, usage)
 		return 0

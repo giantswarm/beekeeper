@@ -10,7 +10,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -18,13 +20,16 @@ import (
 	"github.com/giantswarm/beekeeper/api/v1alpha1"
 	"github.com/giantswarm/beekeeper/internal/executor/fake"
 	"github.com/giantswarm/beekeeper/internal/runner"
+	"github.com/giantswarm/beekeeper/internal/runner/login/logintest"
 	api "github.com/giantswarm/beekeeper/pkg/runnerapi"
 )
 
 const (
-	token = "synthetic-token"
-	task  = "test-task"
-	named = "example/test"
+	token        = "synthetic-token"
+	task         = "test-task"
+	organization = "example"
+	runnerName   = "test"
+	named        = organization + "/" + runnerName
 )
 
 func replace(t *testing.T, path string, data string) {
@@ -44,7 +49,7 @@ func testConfig(t *testing.T, h http.HandlerFunc) runner.Config {
 	t.Cleanup(srv.Close)
 	dir := t.TempDir()
 	cfg := runner.Config{
-		ServerURL: srv.URL, Organization: "example", Name: "test",
+		ServerURL: srv.URL, Organization: organization, Name: runnerName,
 		TokenFile: filepath.Join(dir, "token"), ReadingsFile: filepath.Join(dir, "readings"),
 	}
 	replace(t, cfg.TokenFile, token)
@@ -312,5 +317,148 @@ func TestOtherForbiddenResponsesStopRunner(t *testing.T) {
 				t.Fatalf("Run returned %v, want the 403 error", err)
 			}
 		})
+	}
+}
+
+func problem(w http.ResponseWriter, status int, reason string) {
+	w.Header().Set("Content-Type", "application/problem+json")
+	w.WriteHeader(status)
+	_, _ = io.WriteString(w, `{"detail":"refused","reason":"`+reason+`"}`)
+}
+
+func TestRegistersItsOfferAtStart(t *testing.T) {
+	var mu sync.Mutex
+	var paths []string
+	var streams atomic.Int32
+	registrations := make(chan api.RegisterRequest, 4)
+	connected := make(chan struct{}, 1)
+	cfg := testConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		paths = append(paths, strings.TrimPrefix(r.URL.Path, api.PathPrefix))
+		mu.Unlock()
+		switch r.URL.Path {
+		case api.PathPrefix + api.PathRegister:
+			var req api.RegisterRequest
+			if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+				t.Error(err)
+			}
+			registrations <- req
+			w.WriteHeader(http.StatusCreated)
+			_ = json.NewEncoder(w).Encode(api.RegisterResponse{Runner: req.Name, Created: true})
+		case api.PathPrefix + api.PathStream:
+			// The runner was deregistered since it registered.
+			if streams.Add(1) == 1 {
+				problem(w, http.StatusForbidden, api.ReasonNotRegistered)
+				return
+			}
+			hello(w)
+			connected <- struct{}{}
+			<-r.Context().Done()
+		}
+	})
+	cfg.Offer = &runner.Offer{Slots: 2, Capabilities: []string{"docker"}, Harnesses: []api.Harness{{Name: "claude", Subscription: "claude-work"}}}
+	ctx, cancel := context.WithCancel(t.Context())
+	done := make(chan error, 1)
+	go func() { done <- runner.Run(ctx, cfg, fake.New(time.Hour), slog.New(slog.DiscardHandler)) }()
+	_ = next(t, connected)
+	cancel()
+	if err := next(t, done); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if req := next(t, registrations); req.Organization != organization || req.Name != runnerName || req.Slots != 2 ||
+			len(req.Capabilities) != 1 || len(req.Harnesses) != 1 || req.ServiceAccount != "" {
+			t.Fatalf("registration = %+v", req)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	want := []string{api.PathRegister, api.PathStatus, api.PathStream, api.PathRegister, api.PathStatus, api.PathStream}
+	if !slices.Equal(paths, want) {
+		t.Fatalf("requests %v, want %v", paths, want)
+	}
+}
+
+func TestWaitsForItsHostToBindIt(t *testing.T) {
+	var registrations atomic.Int32
+	connected := make(chan struct{}, 1)
+	cfg := testConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case api.PathPrefix + api.PathRegister:
+			// A cluster runner's ServiceAccount isn't bound to the runner yet.
+			if registrations.Add(1) <= 2 {
+				problem(w, http.StatusForbidden, api.ReasonNotRegistered)
+				return
+			}
+			_ = json.NewEncoder(w).Encode(api.RegisterResponse{Runner: runnerName})
+		case api.PathPrefix + api.PathStream:
+			hello(w)
+			connected <- struct{}{}
+			<-r.Context().Done()
+		}
+	})
+	cfg.Offer = &runner.Offer{Kind: v1alpha1.RunnerCluster, Slots: 1}
+	ctx, cancel := context.WithCancel(t.Context())
+	var logs bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- runner.Run(ctx, cfg, fake.New(time.Hour), slog.New(slog.NewTextHandler(&logs, nil))) }()
+	_ = next(t, connected)
+	cancel()
+	if err := next(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if n := registrations.Load(); n != 3 {
+		t.Errorf("%d registrations, want 3", n)
+	}
+	if s := logs.String(); strings.Count(s, "level=WARN") != 1 || !strings.Contains(s, api.ReasonNotRegistered) {
+		t.Errorf("expected one warning about the registration, got %s", s)
+	}
+}
+
+func TestALapsedLoginWaitsForANewLogin(t *testing.T) {
+	issuer := logintest.NewIssuer(t)
+	connected := make(chan string, 1)
+	cfg := testConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == api.PathPrefix+api.PathStream {
+			hello(w)
+			connected <- strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			<-r.Context().Done()
+		}
+	})
+	l := issuer.Config(filepath.Join(filepath.Dir(cfg.ReadingsFile), "login.json"))
+	cfg.TokenFile, cfg.Login = "", &l
+	issuer.SetLifetime(time.Minute)
+	issuer.Login(l)
+	issuer.Refuse(true)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var logs bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- runner.Run(ctx, cfg, fake.New(time.Hour), slog.New(slog.NewTextHandler(&logs, nil))) }()
+	for deadline := time.Now().Add(5 * time.Second); issuer.Refused() < 3; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the runner did not try to refresh the login")
+		}
+	}
+	// The third refusal would wait one second without the new login.
+	issuer.Refuse(false)
+	issuer.SetLifetime(time.Hour)
+	issuer.Login(l)
+	select {
+	case bearer := <-connected:
+		if bearer != issuer.IDToken() {
+			t.Error("the runner did not present the new login's ID token")
+		}
+	case err := <-done:
+		t.Fatalf("runner exited before reconnecting: %v", err)
+	case <-time.After(750 * time.Millisecond):
+		t.Fatal("the new login did not wake the runner")
+	}
+	cancel()
+	if err := next(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if s := logs.String(); strings.Count(s, "level=WARN") != 1 || !strings.Contains(s, "beekeeper runner login --config") {
+		t.Fatalf("expected one warning to log in, got %s", s)
 	}
 }
