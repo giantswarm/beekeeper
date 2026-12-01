@@ -9,7 +9,7 @@ require (
 	github.com/coreos/go-oidc/v3 v3.21.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/giantswarm/mcp-toolkit v0.16.0
-	github.com/giantswarm/mcp-toolkit/telemetry v0.1.0
+	github.com/giantswarm/mcp-toolkit/telemetry v0.1.1
 	github.com/go-jose/go-jose/v4 v4.1.9
 	github.com/go-logr/logr v1.4.4
 	github.com/google/go-cmp v0.7.0
