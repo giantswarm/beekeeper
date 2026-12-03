@@ -86,9 +86,10 @@ func hostOf(r *runner) auth.Caller {
 	return auth.Caller{Kind: auth.KindPerson, Username: r.obj.Spec.Host, Groups: r.obj.Spec.HostGroups, Subject: r.obj.Spec.Host}
 }
 
-// checkHost checks, before an offer, that a SubjectAccessReview allows the
-// host and, unless the runner is bound to a ServiceAccount, that the host's
-// token is unexpired, and records the result.
+// checkHost checks, when a runner connects and before an offer, that a
+// SubjectAccessReview allows the host and, unless the runner is bound to a
+// ServiceAccount, that the host's token is unexpired, and records the
+// result.
 func (c *Coordinator) checkHost(ctx context.Context, r *runner, now time.Time) bool {
 	if ha := c.liveAccess(r, now); ha != nil {
 		c.recordAccess(ctx, r, *ha)

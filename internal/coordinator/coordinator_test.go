@@ -297,6 +297,9 @@ func TestClusterRunner(t *testing.T) {
 
 // refusedClusterRunner is a ready cluster runner whose host, alice, a
 // SubjectAccessReview refused before it got the queued task's offer.
+// aliceLeft is why the SubjectAccessReview refuses alice.
+const aliceLeft = "alice left bumblebee"
+
 func refusedClusterRunner(e *env) (*runner, string) {
 	e.t.Helper()
 	if _, err := e.c.Register(e.ctx, person(alice), registration(bumblebee, "builder", cluster("builder"))); err != nil {
@@ -307,12 +310,46 @@ func refusedClusterRunner(e *env) (*runner, string) {
 		e.t.Fatal(err)
 	}
 	r := e.ready(&runner{ref: ref})
-	e.access.deny(alice, "alice left bumblebee")
+	e.access.deny(alice, aliceLeft)
 	h := e.offer(bumblebee, "k").Handle
 	if got := offers(drain(r.conn)); len(got) != 0 {
 		e.t.Fatalf("offers to a refused host = %v", got)
 	}
 	return r, h
+}
+
+// A runner's host is checked when it connects, so its status says whether
+// the host may take work before any offer is due, also with no slots.
+func TestAConnectingRunnersHostIsChecked(t *testing.T) {
+	e := newEnv(t)
+	laptop := e.register(alice, registration(bumblebee, "laptop", slots(0)))
+	if _, err := e.c.Register(e.ctx, person(alice), registration(bumblebee, "builder", cluster("builder"), slots(0))); err != nil {
+		t.Fatal(err)
+	}
+	ref, err := e.c.AuthenticateRunner(e.ctx, auth.Credential{Caller: serviceAccount(bumblebeeNS, "builder")}, bumblebee, "builder")
+	if err != nil {
+		t.Fatal(err)
+	}
+	builder := &runner{ref: ref}
+	hostAccess := func(name string) *v1alpha1.HostAccess {
+		t.Helper()
+		var stored v1alpha1.Runner
+		e.stored(bumblebeeNS, name, &stored)
+		return stored.Status.HostAccess
+	}
+	for _, r := range []*runner{laptop, builder} {
+		e.connect(r)
+		if ha := hostAccess(r.ref.Name); ha == nil || !ha.Allowed {
+			t.Errorf("%s's hostAccess once connected = %+v", r.ref.Name, ha)
+		}
+	}
+	e.access.deny(alice, aliceLeft)
+	for _, r := range []*runner{laptop, builder} {
+		e.connect(r)
+		if ha := hostAccess(r.ref.Name); ha == nil || ha.Allowed || ha.Reason != aliceLeft {
+			t.Errorf("%s's hostAccess once connected again = %+v", r.ref.Name, ha)
+		}
+	}
 }
 
 func TestARefusedClusterRunnerHostIsCheckedAgainEveryMinute(t *testing.T) {
@@ -325,7 +362,7 @@ func TestARefusedClusterRunnerHostIsCheckedAgainEveryMinute(t *testing.T) {
 	}
 	var stored v1alpha1.Runner
 	e.stored(bumblebeeNS, "builder", &stored)
-	if ha := stored.Status.HostAccess; ha == nil || ha.Allowed || ha.Reason != "alice left bumblebee" {
+	if ha := stored.Status.HostAccess; ha == nil || ha.Allowed || ha.Reason != aliceLeft {
 		t.Errorf("hostAccess while refused = %+v", ha)
 	}
 	e.step(time.Second)
@@ -436,7 +473,7 @@ func TestAnExpiredHostTokenMeansNoOffer(t *testing.T) {
 func TestARefusedAccessReviewMeansNoOffer(t *testing.T) {
 	e := newEnv(t)
 	r := e.ready(e.register(alice, registration(bumblebee, "laptop")))
-	e.access.deny(alice, "alice left bumblebee")
+	e.access.deny(alice, aliceLeft)
 
 	h := e.offer(bumblebee, "k").Handle
 	if ms := drain(r.conn); len(offers(ms)) != 0 {
@@ -448,7 +485,7 @@ func TestARefusedAccessReviewMeansNoOffer(t *testing.T) {
 	}
 	var stored v1alpha1.Runner
 	e.stored(bumblebeeNS, "laptop", &stored)
-	if ha := stored.Status.HostAccess; ha == nil || ha.Allowed || ha.Reason != "alice left bumblebee" {
+	if ha := stored.Status.HostAccess; ha == nil || ha.Allowed || ha.Reason != aliceLeft {
 		t.Errorf("hostAccess = %+v", ha)
 	}
 
