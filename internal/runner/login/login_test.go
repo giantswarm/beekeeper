@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -78,8 +79,44 @@ func TestLogin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got, err := source.Token(t.Context()); err != nil || got != issuer.IDToken() || issuer.Refreshes() != 0 {
+	// The login refreshed itself once: the code's refresh token is spent.
+	if got, err := source.Token(t.Context()); err != nil || got != issuer.IDToken() || issuer.Refreshes() != 1 {
 		t.Errorf("token = %q, %v after %d refreshes", got, err, issuer.Refreshes())
+	}
+}
+
+func TestALoginWhoseRefreshFailsSaysSo(t *testing.T) {
+	issuer := logintest.NewIssuer(t)
+	cfg := issuer.Config(filepath.Join(t.TempDir(), "login.json"))
+	issuer.Fail(true)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	err := login.Login(ctx, cfg, login.Options{Out: io.Discard, Open: issuer.Browser})
+	if !errors.Is(err, login.ErrRefreshFailed) || issuer.Failed() != 1 {
+		t.Fatalf("login whose refresh fails: %v after %d failed refreshes", err, issuer.Failed())
+	}
+	// The login itself is kept: a later refresh may pass.
+	if _, err := os.Stat(cfg.File); err != nil {
+		t.Error(err)
+	}
+}
+
+func TestAFailedRefreshIsNoLapse(t *testing.T) {
+	issuer := logintest.NewIssuer(t)
+	cfg := issuer.Config(filepath.Join(t.TempDir(), "login.json"))
+	issuer.SetLifetime(time.Minute)
+	issuer.Login(cfg)
+	issuer.Fail(true)
+	source, err := login.NewSource(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := source.Token(t.Context()); !errors.Is(err, login.ErrRefreshFailed) || errors.Is(err, login.ErrLoginRequired) {
+		t.Fatalf("a refresh the issuer failed: %v", err)
+	}
+	issuer.Fail(false)
+	if got, err := source.Token(t.Context()); err != nil || got != issuer.IDToken() {
+		t.Errorf("token once the issuer refreshes again = %q, %v", got, err)
 	}
 }
 
@@ -166,19 +203,21 @@ func TestRefreshRotatesUnderTheLock(t *testing.T) {
 			t.Errorf("token %q, want the refreshed %q", got, issuer.IDToken())
 		}
 	}
-	if n := issuer.Refreshes(); n != 1 {
-		t.Errorf("%d refreshes, want 1", n)
+	// The login's own refresh, and one more.
+	if n := issuer.Refreshes(); n != 2 {
+		t.Errorf("%d refreshes, want 2", n)
 	}
 
 	// Each refresh spends the previous refresh token.
 	issuer.SetDelay(0)
 	issuer.SetLifetime(time.Minute)
 	issuer.Login(cfg)
-	for n := 2; n <= 4; n++ {
+	base := issuer.Refreshes()
+	for n := 1; n <= 3; n++ {
 		if _, err := sources[n%2].Token(t.Context()); err != nil {
 			t.Fatal(err)
 		}
-		if got := issuer.Refreshes(); got != n {
+		if got := issuer.Refreshes() - base; got != n {
 			t.Fatalf("%d refreshes, want %d", got, n)
 		}
 	}
@@ -219,7 +258,7 @@ func TestAnUnreachableIssuerIsNoLapse(t *testing.T) {
 		t.Fatal(err)
 	}
 	issuer.Close()
-	if _, err := source.Token(t.Context()); err == nil || errors.Is(err, login.ErrLoginRequired) {
+	if _, err := source.Token(t.Context()); !errors.Is(err, login.ErrRefreshFailed) || errors.Is(err, login.ErrLoginRequired) {
 		t.Fatalf("an issuer that doesn't answer: %v", err)
 	}
 }
