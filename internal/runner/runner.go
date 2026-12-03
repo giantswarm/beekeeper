@@ -122,6 +122,8 @@ func (p *process) waitForToken(ctx context.Context, w *fsnotify.Watcher, refusal
 		switch reason, _ := tokenRefused(refusal); {
 		case reason == reasonLoginRequired:
 			p.log.Warn("the host's login lapsed: run `beekeeper runner login --config "+p.cfg.path+"`", "error", refusal)
+		case reason == reasonRefreshFailed:
+			p.log.Warn("refreshing the host's login failed, retrying; if it keeps failing, run `beekeeper runner login --config "+p.cfg.path+"`", "error", refusal)
 		case p.cfg.Login != nil:
 			p.log.Warn("runner refused, waiting for a new login or its registration", "reason", reason, "loginFile", p.cfg.Login.File)
 		default:

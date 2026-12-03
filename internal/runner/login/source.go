@@ -154,12 +154,13 @@ func (s *Source) Token(ctx context.Context) (string, error) {
 }
 
 // refresh refreshes a login. An issuer that refuses is ErrLoginRequired;
-// one that doesn't answer is worth another try.
+// one that doesn't answer, or fails on its side, is ErrRefreshFailed and
+// worth another try.
 func (s *Source) refresh(ctx context.Context, st state) (state, error) {
 	ctx = oidc.ClientContext(ctx, s.client)
 	endpoint, err := s.discover(ctx)
 	if err != nil {
-		return state{}, err
+		return state{}, fmt.Errorf("%w: %w", ErrRefreshFailed, err)
 	}
 	t, err := s.cfg.oauth2(endpoint).TokenSource(ctx, &oauth2.Token{RefreshToken: st.RefreshToken}).Token()
 	var refused *oauth2.RetrieveError
@@ -167,7 +168,7 @@ func (s *Source) refresh(ctx context.Context, st state) (state, error) {
 		return state{}, fmt.Errorf("%w: the issuer refused to refresh the login: %w", ErrLoginRequired, err)
 	}
 	if err != nil {
-		return state{}, fmt.Errorf("refresh the login: %w", err)
+		return state{}, fmt.Errorf("%w: %w", ErrRefreshFailed, err)
 	}
 	return s.cfg.state(t, st.RefreshToken)
 }
