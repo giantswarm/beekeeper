@@ -56,8 +56,10 @@ Terms:
 - A **local runner is the person.** Anything that holds the host's
   Beekeeper-audience ID token can act as any of their runners without a
   ServiceAccount. Keep the token file readable only by the host.
-- The **host check** runs before every offer, and when an offer is
-  accepted, and records its result in the runner's `status.hostAccess`. A
+- The **host check** runs when the runner connects, before every offer,
+  and when an offer is accepted, and records its result in the runner's
+  `status.hostAccess`, so a connected runner's status says whether its host
+  may take work, also while it has no slots. A
   runner whose host the SubjectAccessReview refuses gets no offer, but
   keeps reporting its sessions.
   - For a local runner, Beekeeper keeps the newest host token the runner

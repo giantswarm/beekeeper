@@ -415,8 +415,9 @@ func (c *Coordinator) runnerOf(ref RunnerRef) (*runner, error) {
 	return r, nil
 }
 
-// Connect opens a runner's stream, replacing an older one. Offers the
-// runner hasn't answered and cancels it hasn't confirmed are sent again.
+// Connect opens a runner's stream, replacing an older one, and checks its
+// host. Offers the runner hasn't answered and cancels it hasn't confirmed
+// are sent again; offers go back to the queue if the host was refused.
 func (c *Coordinator) Connect(ctx context.Context, ref RunnerRef) (*Conn, error) {
 	if err := c.enter(); err != nil {
 		return nil, err
@@ -436,13 +437,16 @@ func (c *Coordinator) Connect(ctx context.Context, ref RunnerRef) (*Conn, error)
 		o.Status.Connected = true
 		o.Status.LastSeen = timePtr(now)
 	})
+	// A connected runner's status says whether its host may take work
+	// before any offer is due, also for a runner that has no slots.
+	allowed := c.checkHost(ctx, r, now)
 	for _, t := range c.sortedTasks() {
 		if t.obj.Namespace != ref.Namespace || t.obj.Status.Runner != ref.Name {
 			continue
 		}
 		switch p := t.obj.Status.Phase; {
 		case p == v1alpha1.TaskOffered:
-			if c.checkHost(ctx, r, c.clock.Now()) {
+			if allowed {
 				c.sendOffer(ctx, t, conn)
 			} else if c.requeue(ctx, t, nil) == nil {
 				c.m.Offers.WithLabelValues(ref.Organization, metrics.OfferWithdrawn).Inc()

@@ -81,7 +81,8 @@ type RunnerStatus struct {
 	// +optional
 	Pressure *Pressure `json:"pressure,omitempty"`
 	// HostAccess says whether the host may still use the organization's
-	// namespace, as Beekeeper last checked before an offer.
+	// namespace, as Beekeeper last checked: when the runner connected, or
+	// before an offer.
 	// +optional
 	HostAccess *HostAccess `json:"hostAccess,omitempty"`
 	// Conditions are the runner's conditions.
