@@ -6,7 +6,7 @@ toolchain go1.27.4
 
 require (
 	github.com/a2aproject/a2a-go/v2 v2.9.0
-	github.com/coreos/go-oidc/v3 v3.21.0
+	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/giantswarm/mcp-toolkit v0.17.1
 	github.com/giantswarm/mcp-toolkit/telemetry v0.1.1
