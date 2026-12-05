@@ -18,6 +18,10 @@ import (
 // reasonLoginRequired is a host whose login lapsed: a new login ends it.
 const reasonLoginRequired = "login_required"
 
+// reasonRefreshFailed is a refresh of the host's login that the issuer
+// failed. It may pass, and a new login ends it.
+const reasonRefreshFailed = "login_refresh_failed"
+
 type client struct {
 	http *http.Client
 	cfg  Config
@@ -68,8 +72,11 @@ func isStatus(err error, code int) bool {
 // registration, which a renewed token file, a new login or a registration
 // ends.
 func tokenRefused(err error) (string, bool) {
-	if errors.Is(err, login.ErrLoginRequired) {
+	switch {
+	case errors.Is(err, login.ErrLoginRequired):
 		return reasonLoginRequired, true
+	case errors.Is(err, login.ErrRefreshFailed):
+		return reasonRefreshFailed, true
 	}
 	var res *responseError
 	if !errors.As(err, &res) || res.code != http.StatusForbidden {

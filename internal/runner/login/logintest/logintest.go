@@ -46,6 +46,7 @@ type Issuer struct {
 	lifetime time.Duration
 	delay    time.Duration
 	refuse   bool
+	fail     bool
 	codes    map[string]authorization
 	live     map[string]bool
 	issued   int
@@ -53,6 +54,7 @@ type Issuer struct {
 	redirect string
 	refresh  int
 	refused  int
+	failed   int
 }
 
 type authorization struct{ challenge, redirect string }
@@ -128,6 +130,14 @@ func (i *Issuer) SetDelay(d time.Duration) { i.with(func() { i.delay = d }) }
 
 // Refuse makes the issuer refuse refresh tokens, or accept them again.
 func (i *Issuer) Refuse(refuse bool) { i.with(func() { i.refuse = refuse }) }
+
+// Fail makes the issuer fail every refresh on its side, as Dex does when the
+// upstream identity provider refuses to refresh the identity: a 500 with
+// invalid_request. The refresh token stays live.
+func (i *Issuer) Fail(fail bool) { i.with(func() { i.fail = fail }) }
+
+// Failed is how many refreshes the issuer failed.
+func (i *Issuer) Failed() (n int) { i.with(func() { n = i.failed }); return n }
 
 // Refreshes counts the refreshes the issuer granted.
 func (i *Issuer) Refreshes() (n int) { i.with(func() { n = i.refresh }); return n }
@@ -212,6 +222,10 @@ func (i *Issuer) grant(form url.Values, authorization string) (int, map[string]a
 			return refuse("invalid_grant")
 		}
 	case "refresh_token":
+		if i.fail {
+			i.failed++
+			return http.StatusInternalServerError, map[string]any{"error": "invalid_request"}, i.delay
+		}
 		if i.refuse || !i.live[form.Get("refresh_token")] {
 			i.refused++
 			return refuse("invalid_grant")
