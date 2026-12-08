@@ -146,6 +146,10 @@ Then, as they happen:
 - An open stream is the runner's `status.connected`. A runner without one
   gets no offer.
 - A new stream replaces the runner's old one, which ends.
+- Beekeeper ends a stream cleanly within half an hour (27 to 30 minutes,
+  spread so runners don't reconnect together), before a proxy's limit on a
+  request's duration can reset it, and when its leadership moves. The runner
+  then opens a new one.
 - On connecting, Beekeeper checks host access again before sending any
   unanswered offer. The runner gets its eligible offers and unconfirmed
   cancels again, so a runner that reconnects, to the same Beekeeper or to a

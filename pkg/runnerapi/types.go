@@ -6,6 +6,8 @@
 // ServiceAccount token for Beekeeper's audience. It names itself in
 // RunnerHeader. It holds one stream open (GET /stream), on which Beekeeper
 // sends one Message per line, and answers offers and reports with POSTs.
+// Beekeeper ends a stream cleanly within half an hour; the runner then opens
+// a new one.
 package runnerapi
 
 import (

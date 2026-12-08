@@ -222,6 +222,9 @@ func (r *runner) ready(org string) {
 type stream struct {
 	t    *testing.T
 	msgs chan api.Message
+	// err is why the stream ended, nil if it ended cleanly. Set before
+	// msgs closes.
+	err error
 }
 
 func (r *runner) stream() *stream {
@@ -248,11 +251,13 @@ func (r *runner) stream() *stream {
 		sc := bufio.NewScanner(resp.Body)
 		for sc.Scan() {
 			var m api.Message
-			if json.Unmarshal(sc.Bytes(), &m) != nil {
+			if err := json.Unmarshal(sc.Bytes(), &m); err != nil {
+				s.err = err
 				return
 			}
 			s.msgs <- m
 		}
+		s.err = sc.Err()
 	}()
 	if m := s.next(); m.Type != api.MessageHello || m.Runner != r.name ||
 		m.HeartbeatInterval.Duration != 10*time.Second || m.Lease.Duration != 30*time.Second {
@@ -275,6 +280,25 @@ func (s *stream) next() api.Message {
 		s.t.Fatal("no message on the stream")
 	}
 	return api.Message{}
+}
+
+// end waits for the stream to end, past any pings, and returns why: nil if
+// Beekeeper ended it cleanly.
+func (s *stream) end() error {
+	s.t.Helper()
+	for {
+		select {
+		case m, ok := <-s.msgs:
+			if !ok {
+				return s.err
+			}
+			if m.Type != api.MessagePing {
+				s.t.Fatalf("message before the end = %+v", m)
+			}
+		case <-time.After(5 * time.Second):
+			s.t.Fatal("the stream did not end")
+		}
+	}
 }
 
 func (e *env) task(org, handle string) coordinator.TaskView {
@@ -543,10 +567,10 @@ func TestAnIdleStreamOnlyPings(t *testing.T) {
 	e := newEnv(t)
 	r := e.register(alice, bumblebee, laptop, 1)
 	s := r.stream()
-	// The stream's ping ticker and the coordinator's one timer, at the host
-	// token's expiry.
-	if n := e.clk.Waiters(); n != 2 {
-		t.Errorf("an idle stream and coordinator wait on %d timers, want 2", n)
+	// The stream's ping ticker and its end, and the coordinator's one timer,
+	// at the host token's expiry.
+	if n := e.clk.Waiters(); n != 3 {
+		t.Errorf("an idle stream and coordinator wait on %d timers, want 3", n)
 	}
 	for range 3 {
 		e.clk.Step(api.PingInterval)
@@ -555,8 +579,38 @@ func TestAnIdleStreamOnlyPings(t *testing.T) {
 			t.Fatalf("message = %+v", m)
 		}
 	}
-	if n := e.clk.Waiters(); n != 2 {
+	if n := e.clk.Waiters(); n != 3 {
 		t.Errorf("after pings: %d timers", n)
+	}
+}
+
+func TestAStreamEndsCleanlyWithinHalfAnHour(t *testing.T) {
+	e := newEnv(t)
+	r := e.register(alice, bumblebee, laptop, 1)
+	s := r.stream()
+	connected := func() bool {
+		t.Helper()
+		list, err := e.c.ListRunners(e.ctx, principal(bumblebee), "")
+		if err != nil || list.Count != 1 {
+			t.Fatalf("list_runners = %+v, %v", list, err)
+		}
+		return list.Runners[0].Connected
+	}
+	// A stream lasts more than 27 minutes: up to a tenth less than 30.
+	e.clk.Step(27 * time.Minute)
+	if m := s.next(); m.Type != api.MessagePing || !connected() {
+		t.Fatalf("after 27 minutes: %+v, connected %t", m, connected())
+	}
+	e.clk.Step(3 * time.Minute)
+	if err := s.end(); err != nil {
+		t.Fatalf("the stream ended with %v, want a clean end", err)
+	}
+	if connected() {
+		t.Error("a runner whose stream ended is still connected")
+	}
+	r.stream()
+	if !connected() {
+		t.Error("a runner that opened a new stream is not connected")
 	}
 }
 
