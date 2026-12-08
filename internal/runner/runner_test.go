@@ -415,6 +415,55 @@ func TestWaitsForItsHostToBindIt(t *testing.T) {
 	}
 }
 
+func TestAFailedRefreshIsRetriedAndSaysHowToEndIt(t *testing.T) {
+	issuer := logintest.NewIssuer(t)
+	connected := make(chan string, 1)
+	cfg := testConfig(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == api.PathPrefix+api.PathStream {
+			hello(w)
+			connected <- strings.TrimPrefix(r.Header.Get("Authorization"), "Bearer ")
+			<-r.Context().Done()
+		}
+	})
+	l := issuer.Config(filepath.Join(filepath.Dir(cfg.ReadingsFile), "login.json"))
+	cfg.TokenFile, cfg.Login = "", &l
+	issuer.SetLifetime(time.Minute)
+	issuer.Login(l)
+	issuer.Fail(true)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	var logs bytes.Buffer
+	done := make(chan error, 1)
+	go func() { done <- runner.Run(ctx, cfg, fake.New(time.Hour), slog.New(slog.NewTextHandler(&logs, nil))) }()
+	for deadline := time.Now().Add(5 * time.Second); issuer.Failed() < 2; time.Sleep(10 * time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("the runner did not try to refresh the login")
+		}
+	}
+	// The runner backs off, and retries without a new login.
+	issuer.Fail(false)
+	select {
+	case bearer := <-connected:
+		if bearer != issuer.IDToken() {
+			t.Error("the runner did not present the refreshed ID token")
+		}
+	case err := <-done:
+		t.Fatalf("runner exited before reconnecting: %v", err)
+	case <-time.After(3 * time.Second):
+		t.Fatal("the runner did not retry the refresh")
+	}
+	cancel()
+	if err := next(t, done); err != nil {
+		t.Fatal(err)
+	}
+	if n := issuer.Failed(); n > 3 {
+		t.Errorf("%d failed refreshes in about a second: the runner didn't back off", n)
+	}
+	if s := logs.String(); strings.Count(s, "level=WARN") != 1 || !strings.Contains(s, "refreshing the host's login failed") || !strings.Contains(s, "beekeeper runner login --config") {
+		t.Fatalf("expected one warning that says how to end it, got %s", s)
+	}
+}
+
 func TestALapsedLoginWaitsForANewLogin(t *testing.T) {
 	issuer := logintest.NewIssuer(t)
 	connected := make(chan string, 1)

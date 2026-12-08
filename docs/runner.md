@@ -59,7 +59,11 @@ The command prints a URL and opens it in a browser; with `--no-browser` it
 only prints it. The host logs in at the issuer, and the issuer sends the
 browser back to the command. The command keeps the host's ID token and
 refresh token in `login.file`, which only the host can read, and prints no
-token. It gives up after five minutes.
+token. It gives up after five minutes. It then refreshes the new login
+once: Dex keeps a new login's upstream refresh token apart until its first
+refresh, and an upstream identity provider that rotates refresh tokens,
+such as Zitadel, would refuse that copy after another client of the host
+refreshed.
 
 Then run the runner, for example as a user service:
 
@@ -93,7 +97,9 @@ The login lasts as long as the issuer's refresh token: with Dex, its
 absolute lifetime (`expiry.refreshTokens.absoluteLifetime`). Then, or when
 the issuer refuses the refresh, the runner logs once that the host's login
 lapsed and waits. Run `beekeeper runner login` again: the new login wakes
-the runner at once. An issuer that doesn't answer is tried again.
+the runner at once. A refresh that the issuer doesn't answer, or fails on
+its side, is tried again, at most once a minute, and the runner logs once
+that a new login ends it if it keeps failing.
 
 Anything that holds the login can act as the host's runners. Keep it
 readable only by the host.

@@ -38,6 +38,11 @@ const (
 // issuer refused to refresh it.
 var ErrLoginRequired = errors.New("the host has to log in")
 
+// ErrRefreshFailed is a refresh the issuer didn't answer, or failed on its
+// side, such as Dex when the upstream identity provider refuses to refresh
+// the host's identity. It may pass; a new login ends it.
+var ErrRefreshFailed = errors.New("refreshing the host's login failed")
+
 // Config is the host's login at their issuer.
 type Config struct {
 	// IssuerURL is the issuer Beekeeper trusts, its oidc.issuerURL.
@@ -197,6 +202,23 @@ func Login(ctx context.Context, cfg Config, o Options) error {
 	}
 	s, err := cfg.state(token, "")
 	if err != nil {
+		return err
+	}
+	// Refresh the new login once before keeping it. Dex keeps a new login's
+	// upstream refresh token on the login itself until its first refresh,
+	// and only then on the host's session that all their clients share. An
+	// upstream identity provider that rotates refresh tokens, such as
+	// Zitadel, refuses the login's copy once another client of the host
+	// refreshed first, and the login could never be refreshed again.
+	refreshed, err := oc.TokenSource(ctx, &oauth2.Token{RefreshToken: s.RefreshToken}).Token()
+	if err != nil {
+		// Keep the login: a later refresh may pass.
+		if err := s.write(cfg.File); err != nil {
+			return err
+		}
+		return fmt.Errorf("%w: refresh the new login: %w", ErrRefreshFailed, err)
+	}
+	if s, err = cfg.state(refreshed, s.RefreshToken); err != nil {
 		return err
 	}
 	return s.write(cfg.File)
