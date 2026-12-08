@@ -145,7 +145,7 @@ runner at once.
   again, a host token expiring, a retried check, a cluster runner's refused
   host to check again (every minute), or retention. Nothing polls.
   An idle coordinator does no work, and an idle stream only pings every
-  25 s.
+  25 s and is renewed within half an hour.
 - A write that fails is retried 5 s later. A resource deleted outside
   Beekeeper is forgotten.
 - Ended tasks are deleted after `retention.tasks` (7 days) and ended

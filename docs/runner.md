@@ -312,7 +312,10 @@ The process holds one offer stream. After the coordinator acknowledges an
 acceptance with a session, the runner starts its executor. The executor reports
 progress and the terminal outcome. The runner sends heartbeats every third of
 the advertised lease, including while the executor starts. A stream reconnect
-preserves running sessions. On a process restart, the runner checks its
+preserves running sessions. Beekeeper ends each stream cleanly within half an
+hour, before a proxy's limit on a request's duration (Cilium's L7 proxy: an
+hour by default) can reset it, and the runner logs that reconnect at INFO.
+Only a stream lost any other way logs a warning. On a process restart, the runner checks its
 executor's recorded tasks against the coordinator on the first connection.
 Restart the platform runner with the same identity and state directory before
 the heartbeat lease expires to resume its turns and report their outcomes.

@@ -208,6 +208,54 @@ func TestReconnectPreservesSessionAndRetriesItsOutcome(t *testing.T) {
 	}
 }
 
+func TestOnlyALostStreamWarns(t *testing.T) {
+	for name, tc := range map[string]struct {
+		end  func(http.ResponseWriter)
+		want string
+	}{
+		// Beekeeper ends a stream within half an hour.
+		"ended": {func(http.ResponseWriter) {}, `level=INFO msg="runner reconnecting" error="the server ended the stream"`},
+		// A proxy's reset or a dropped connection cuts it short.
+		"cut": {func(w http.ResponseWriter) {
+			if conn, _, err := http.NewResponseController(w).Hijack(); err == nil {
+				_ = conn.Close()
+			}
+		}, `level=WARN msg="runner reconnecting" error="unexpected EOF"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			var streams atomic.Int32
+			reconnected := make(chan struct{})
+			cfg := testConfig(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path != api.PathPrefix+api.PathStream {
+					return
+				}
+				hello(w)
+				if streams.Add(1) == 1 {
+					tc.end(w)
+					return
+				}
+				close(reconnected)
+				<-r.Context().Done()
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			var logs bytes.Buffer
+			done := make(chan error, 1)
+			go func() {
+				done <- runner.Run(ctx, cfg, fake.New(time.Hour), slog.New(slog.NewTextHandler(&logs, nil)))
+			}()
+			next(t, reconnected)
+			cancel()
+			if err := next(t, done); err != nil {
+				t.Fatal(err)
+			}
+			if s := logs.String(); !strings.Contains(s, tc.want) || strings.Count(s, "level=WARN") != strings.Count(tc.want, "level=WARN") {
+				t.Fatalf("want one %s, got %s", tc.want, s)
+			}
+		})
+	}
+}
+
 func TestTokenRefusalWaitsForRenewal(t *testing.T) {
 	for _, reason := range []string{api.ReasonTokenInvalid, api.ReasonTokenExpired, api.ReasonNotRegistered} {
 		t.Run(reason, func(t *testing.T) {

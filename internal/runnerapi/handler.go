@@ -13,6 +13,7 @@ import (
 	"encoding/json"
 	"errors"
 	"log/slog"
+	"math/rand/v2"
 	"net/http"
 	"strings"
 	"time"
@@ -33,6 +34,12 @@ const (
 	retryAfter = "5"
 	// writeTimeout bounds one write to a stream.
 	writeTimeout = 30 * time.Second
+	// streamLifetime bounds a stream. Beekeeper ends it cleanly, and the
+	// runner reconnects at once, before a proxy's limit on a request's
+	// duration resets it (Cilium's L7 proxy: an hour by default). A stream
+	// lasts up to a tenth less, so runners that connected together don't
+	// reconnect together.
+	streamLifetime = 30 * time.Minute
 )
 
 // Options are a handler's dependencies.
@@ -325,7 +332,7 @@ func (h *Handler) usage(w http.ResponseWriter, r *http.Request) {
 
 // stream holds a runner's stream: a hello, then its offers, cancels and
 // withdrawals as they happen, and a ping every runnerapi.PingInterval. In
-// between it blocks.
+// between it blocks. It ends cleanly after streamLifetime.
 func (h *Handler) stream(w http.ResponseWriter, r *http.Request) {
 	c := h.leader(w)
 	if c == nil {
@@ -358,6 +365,8 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request) {
 	}
 	ping := h.o.Clock.NewTicker(runnerapi.PingInterval)
 	defer ping.Stop()
+	end := h.o.Clock.NewTimer(streamLifetime - rand.N(streamLifetime/10)) // #nosec G404 -- spreads reconnects, guards nothing.
+	defer end.Stop()
 	interval, lease := c.Leases()
 	hello := runnerapi.Message{
 		Type: runnerapi.MessageHello, Runner: ref.Name,
@@ -371,6 +380,8 @@ func (h *Handler) stream(w http.ResponseWriter, r *http.Request) {
 		case <-r.Context().Done():
 			return
 		case <-conn.Done():
+			return
+		case <-end.C():
 			return
 		case m := <-conn.Messages():
 			if !write(m) {

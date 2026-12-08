@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net/http"
 	"sync"
@@ -19,6 +20,11 @@ import (
 )
 
 const initialReconnectDelay = 250 * time.Millisecond
+
+// errStreamEnded is a stream that Beekeeper ended cleanly: it does so within
+// half an hour, and when its leadership moves. The runner reconnects as after
+// any lost stream, without a warning.
+var errStreamEnded = errors.New("the server ended the stream")
 
 type heartbeat struct {
 	interval, lease time.Duration
@@ -103,7 +109,11 @@ func Run(ctx context.Context, cfg Config, exec executor.Executor, log *slog.Logg
 		if !retryable(err) {
 			return err
 		}
-		p.log.Warn("runner reconnecting", "error", err, "after", delay)
+		level := slog.LevelWarn
+		if errors.Is(err, errStreamEnded) {
+			level = slog.LevelInfo
+		}
+		p.log.Log(ctx, level, "runner reconnecting", "error", err, "after", delay)
 		select {
 		case <-ctx.Done():
 		case <-time.After(delay):
@@ -200,6 +210,11 @@ func (p *process) stream(ctx context.Context, w *fsnotify.Watcher) (bool, error)
 		case <-streamCtx.Done():
 			return true, streamCtx.Err()
 		case err := <-readErr:
+			if errors.Is(err, io.EOF) {
+				// Only a response that ended between two messages ends in
+				// io.EOF; a reset or a cut connection is another error.
+				err = errStreamEnded
+			}
 			return true, err
 		case err := <-w.Errors:
 			return true, err
