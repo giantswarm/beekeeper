@@ -171,9 +171,10 @@ func (c *Coordinator) setOffer(ctx context.Context, namespace string, req runner
 	for _, h := range req.Harnesses {
 		sub := c.subs[key{namespace, h.Subscription}]
 		switch {
-		case sub != nil && h.Provider != "" && sub.Spec.Provider != h.Provider:
-			return fmt.Errorf("%w: subscription %s is %s's, not %s's", ErrConflict, h.Subscription, sub.Spec.Provider, h.Provider)
 		case sub != nil:
+			if err := sameProvider(sub, h.Provider); err != nil {
+				return err
+			}
 		case h.Provider == "":
 			return fmt.Errorf("%w: subscription %s doesn't exist yet: name its provider", ErrInvalid, h.Subscription)
 		case !slices.ContainsFunc(missing, func(s *v1alpha1.Subscription) bool { return s.Name == h.Subscription }):
@@ -184,10 +185,9 @@ func (c *Coordinator) setOffer(ctx context.Context, namespace string, req runner
 		}
 	}
 	for _, sub := range missing {
-		if err := c.store.Create(ctx, sub); err != nil {
-			return fmt.Errorf("create subscription %s: %w", sub.Name, err)
+		if err := c.createSubscription(ctx, sub); err != nil {
+			return err
 		}
-		c.subs[keyOf(sub)] = sub
 	}
 
 	spec.Slots = req.Slots

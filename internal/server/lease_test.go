@@ -133,7 +133,7 @@ func TestLeaseExpiresDuringCreate(t *testing.T) {
 				return err
 			},
 		}).Build()
-	s := store.New(resources, resources, []string{"example"}).WithWriteCheck(lease.check)
+	s := store.New(resources, resources, nil, []string{"example"}).WithWriteCheck(lease.check)
 	r := &v1alpha1.Runner{ObjectMeta: metav1.ObjectMeta{Name: "runner", Namespace: "example"}}
 	r.Status.Connected = true
 	if err := s.Create(ctx, r); !errors.Is(err, errLeaseExpired) {

@@ -102,7 +102,9 @@ Registering creates a runner or updates the registered one. A runner with an
   The name is a DNS label, `kind` is `local` (the default), `cluster` or
   `responder`, and `focus` must parse ([Focus](placement.md#focus)).
 - A harness's Subscription that doesn't exist yet is created with the
-  harness's `provider`, which it then needs.
+  harness's `provider`, which it then needs. An existing one, also one
+  declared outside Beekeeper, must be of the harness's `provider`, if it
+  names one: another provider is a `409`.
 - A member creates or updates their own runner. Another host's runner of
   the same name is a `409`. The member's registration replaces the whole
   spec, except the offer of a runner bound to a ServiceAccount.
