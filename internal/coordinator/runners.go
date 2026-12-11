@@ -254,12 +254,21 @@ func validateRegistration(req runnerapi.RegisterRequest) error {
 	if slices.Contains(req.Purposes, "") || slices.Contains(req.Capabilities, "") {
 		errs = append(errs, errors.New("purposes and capabilities must not be empty strings"))
 	}
+	provided := map[string]int{} // a Subscription's first harness that names a provider
 	for i, h := range req.Harnesses {
 		if h.Name == "" {
 			errs = append(errs, fmt.Errorf("harnesses[%d].name is required", i))
 		}
 		for _, msg := range validation.IsDNS1123Subdomain(h.Subscription) {
 			errs = append(errs, fmt.Errorf("harnesses[%d].subscription %q: %s", i, h.Subscription, msg))
+		}
+		if h.Provider == "" {
+			continue
+		}
+		if j, ok := provided[h.Subscription]; !ok {
+			provided[h.Subscription] = i
+		} else if p := req.Harnesses[j].Provider; p != h.Provider {
+			errs = append(errs, fmt.Errorf("harnesses[%d] and [%d] name subscription %s with providers %q and %q", j, i, h.Subscription, p, h.Provider))
 		}
 	}
 	if err := errors.Join(errs...); err != nil {

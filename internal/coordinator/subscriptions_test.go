@@ -16,12 +16,15 @@ import (
 )
 
 const (
-	apiKey       = "api-key"
-	noHarness    = "no runner has a harness with a subscription"
-	aheadOfPace  = "ahead of pace"
-	openai       = "openai"
-	builder      = "builder"
-	codexHarness = "codex"
+	apiKey        = "api-key"
+	shared1       = "shared-1"
+	noHarness     = "no runner has a harness with a subscription"
+	aheadOfPace   = "ahead of pace"
+	anthropic     = "anthropic"
+	openai        = "openai"
+	builder       = "builder"
+	claudeHarness = "claude"
+	codexHarness  = "codex"
 )
 
 // declared is a Subscription as people declare it, through GitOps or

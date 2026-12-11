@@ -206,7 +206,7 @@ type runner struct {
 func registration(org, name string, mods ...func(*runnerapi.RegisterRequest)) runnerapi.RegisterRequest {
 	req := runnerapi.RegisterRequest{
 		Organization: org, Name: name, Slots: 1,
-		Harnesses: []runnerapi.Harness{{Name: "claude", Subscription: claude1, Provider: "anthropic"}},
+		Harnesses: []runnerapi.Harness{{Name: claudeHarness, Subscription: claude1, Provider: anthropic}},
 	}
 	for _, m := range mods {
 		m(&req)
