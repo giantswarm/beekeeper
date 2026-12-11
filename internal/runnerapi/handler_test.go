@@ -21,6 +21,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	clocktesting "k8s.io/utils/clock/testing"
+	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/giantswarm/beekeeper/api/v1alpha1"
@@ -95,7 +96,7 @@ func newEnvConfig(t *testing.T, raw string) *env {
 	e.m = metrics.New(prometheus.NewRegistry())
 	log := slog.New(slog.NewTextHandler(io.Discard, nil))
 	e.c, err = coordinator.Start(e.ctx, coordinator.Options{
-		Config: cfg, Store: store.New(k8s, k8s, cfg.Namespaces()), Access: allowAll{}, Clock: e.clk, Metrics: e.m, Log: log,
+		Config: cfg, Store: store.New(k8s, k8s, &informertest.FakeInformers{Scheme: scheme}, cfg.Namespaces()), Access: allowAll{}, Clock: e.clk, Metrics: e.m, Log: log,
 	})
 	if err != nil {
 		t.Fatal(err)

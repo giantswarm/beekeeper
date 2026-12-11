@@ -99,7 +99,8 @@ discovery and JWKS on the same issuer host.
   stops serving coordinator requests and refuses coordinator writes.
 - A newly elected leader reads every Runner, AgentTask, AgentSession and
   Subscription of the organizations' namespaces from the API, and marks
-  every runner disconnected: runners reconnect to it.
+  every runner disconnected: runners reconnect to it. It watches
+  Subscriptions from then on.
   - Each started task's heartbeat lease and each offer's answer window start
     at that moment, so runners have a lease to reconnect in.
   - Reservations of subscription headroom are in the tasks' status, so they
@@ -136,7 +137,8 @@ runner at once.
   on change: a phase or reason changed, a runner connected, and a session's
   progress at most every 30 s. Heartbeats stay in memory.
 - It is event-driven. Every input change (an offered or canceled task, a
-  registration, a stream opened or closed, an answer, a report) runs
+  registration, a stream opened or closed, an answer, a report, a
+  Subscription created, changed or deleted outside Beekeeper) runs
   placement and acts on it at once: it checks the host, persists the offer,
   then sends it on the runner's stream.
 - One timer wakes it at the next instant a decision can change: an offer's

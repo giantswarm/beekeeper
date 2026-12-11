@@ -19,6 +19,7 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"github.com/prometheus/client_golang/prometheus/testutil"
 	clocktesting "k8s.io/utils/clock/testing"
+	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
@@ -95,7 +96,7 @@ organizations:
 	f := &fixture{cfg: cfg, issuer: authtest.NewIssuer(), clk: clocktesting.NewFakeClock(time.Now().UTC().Truncate(time.Second)), m: metrics.New(prometheus.NewRegistry())}
 	f.k8s = fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(&v1alpha1.Runner{}, &v1alpha1.AgentTask{}, &v1alpha1.AgentSession{}, &v1alpha1.Subscription{}).Build()
-	c, err := coordinator.Start(t.Context(), coordinator.Options{Config: cfg, Store: store.New(f.k8s, f.k8s, cfg.Namespaces()),
+	c, err := coordinator.Start(t.Context(), coordinator.Options{Config: cfg, Store: store.New(f.k8s, f.k8s, &informertest.FakeInformers{Scheme: scheme}, cfg.Namespaces()),
 		Access: &f.access, Clock: f.clk, Metrics: f.m, Log: slog.New(slog.NewTextHandler(&f.log, nil))})
 	if err != nil {
 		t.Fatal(err)

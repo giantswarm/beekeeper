@@ -779,7 +779,7 @@ func TestRegister(t *testing.T) {
 	r := e.register(alice, registration(bumblebee, "laptop"))
 	var sub v1alpha1.Subscription
 	e.stored(bumblebeeNS, claude1, &sub)
-	if sub.Spec.Provider != "anthropic" {
+	if sub.Spec.Provider != anthropic {
 		t.Errorf("subscription = %+v", sub.Spec)
 	}
 	var stored v1alpha1.Runner
@@ -799,11 +799,23 @@ func TestRegister(t *testing.T) {
 		{"a bad name", alice, registration(bumblebee, "Laptop_1"), coordinator.ErrInvalid},
 		{"a bad focus", alice, registration(bumblebee, "x", func(r *runnerapi.RegisterRequest) { r.Focus = `team:"open` }), coordinator.ErrInvalid},
 		{"a new subscription without a provider", alice, registration(bumblebee, "x", func(r *runnerapi.RegisterRequest) {
-			r.Harnesses = []runnerapi.Harness{{Name: "codex", Subscription: "codex-1"}}
+			r.Harnesses = []runnerapi.Harness{{Name: codexHarness, Subscription: "codex-1"}}
 		}), coordinator.ErrInvalid},
 		{"another provider for a subscription", alice, registration(bumblebee, "x", func(r *runnerapi.RegisterRequest) {
-			r.Harnesses = []runnerapi.Harness{{Name: "codex", Subscription: claude1, Provider: "openai"}}
+			r.Harnesses = []runnerapi.Harness{{Name: codexHarness, Subscription: claude1, Provider: openai}}
 		}), coordinator.ErrConflict},
+		{"two providers for a new subscription", alice, registration(bumblebee, "x", func(r *runnerapi.RegisterRequest) {
+			r.Harnesses = []runnerapi.Harness{
+				{Name: claudeHarness, Subscription: shared1, Provider: anthropic},
+				{Name: "gemini", Subscription: shared1, Provider: "google"},
+			}
+		}), coordinator.ErrInvalid},
+		{"two providers for an existing subscription", alice, registration(bumblebee, "x", func(r *runnerapi.RegisterRequest) {
+			r.Harnesses = []runnerapi.Harness{
+				{Name: claudeHarness, Subscription: claude1, Provider: anthropic},
+				{Name: codexHarness, Subscription: claude1, Provider: openai},
+			}
+		}), coordinator.ErrInvalid},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -811,6 +823,9 @@ func TestRegister(t *testing.T) {
 				t.Errorf("error = %v, want %v", err, tt.err)
 			}
 		})
+	}
+	if err := e.client.Get(e.ctx, client.ObjectKey{Namespace: bumblebeeNS, Name: shared1}, &v1alpha1.Subscription{}); !apierrors.IsNotFound(err) {
+		t.Errorf("a refused registration's subscription: %v", err)
 	}
 
 	e.access.deny(bob, "bob is no member")

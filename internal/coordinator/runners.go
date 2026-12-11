@@ -171,9 +171,10 @@ func (c *Coordinator) setOffer(ctx context.Context, namespace string, req runner
 	for _, h := range req.Harnesses {
 		sub := c.subs[key{namespace, h.Subscription}]
 		switch {
-		case sub != nil && h.Provider != "" && sub.Spec.Provider != h.Provider:
-			return fmt.Errorf("%w: subscription %s is %s's, not %s's", ErrConflict, h.Subscription, sub.Spec.Provider, h.Provider)
 		case sub != nil:
+			if err := sameProvider(sub, h.Provider); err != nil {
+				return err
+			}
 		case h.Provider == "":
 			return fmt.Errorf("%w: subscription %s doesn't exist yet: name its provider", ErrInvalid, h.Subscription)
 		case !slices.ContainsFunc(missing, func(s *v1alpha1.Subscription) bool { return s.Name == h.Subscription }):
@@ -184,10 +185,9 @@ func (c *Coordinator) setOffer(ctx context.Context, namespace string, req runner
 		}
 	}
 	for _, sub := range missing {
-		if err := c.store.Create(ctx, sub); err != nil {
-			return fmt.Errorf("create subscription %s: %w", sub.Name, err)
+		if err := c.createSubscription(ctx, sub); err != nil {
+			return err
 		}
-		c.subs[keyOf(sub)] = sub
 	}
 
 	spec.Slots = req.Slots
@@ -254,12 +254,21 @@ func validateRegistration(req runnerapi.RegisterRequest) error {
 	if slices.Contains(req.Purposes, "") || slices.Contains(req.Capabilities, "") {
 		errs = append(errs, errors.New("purposes and capabilities must not be empty strings"))
 	}
+	provided := map[string]int{} // a Subscription's first harness that names a provider
 	for i, h := range req.Harnesses {
 		if h.Name == "" {
 			errs = append(errs, fmt.Errorf("harnesses[%d].name is required", i))
 		}
 		for _, msg := range validation.IsDNS1123Subdomain(h.Subscription) {
 			errs = append(errs, fmt.Errorf("harnesses[%d].subscription %q: %s", i, h.Subscription, msg))
+		}
+		if h.Provider == "" {
+			continue
+		}
+		if j, ok := provided[h.Subscription]; !ok {
+			provided[h.Subscription] = i
+		} else if p := req.Harnesses[j].Provider; p != h.Provider {
+			errs = append(errs, fmt.Errorf("harnesses[%d] and [%d] name subscription %s with providers %q and %q", j, i, h.Subscription, p, h.Provider))
 		}
 	}
 	if err := errors.Join(errs...); err != nil {

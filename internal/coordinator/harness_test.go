@@ -11,8 +11,10 @@ import (
 	"github.com/prometheus/client_golang/prometheus"
 	"k8s.io/apimachinery/pkg/api/resource"
 	clocktesting "k8s.io/utils/clock/testing"
+	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllertest"
 
 	"github.com/giantswarm/beekeeper/api/v1alpha1"
 	"github.com/giantswarm/beekeeper/internal/auth"
@@ -100,11 +102,16 @@ type env struct {
 	ctx    context.Context
 	clk    *clocktesting.FakeClock
 	client client.Client
+	// subs is the watch of Subscriptions: tests report through it what
+	// people change through the API.
+	subs   *controllertest.FakeInformer
 	cfg    *config.Config
 	access *fakeAccess
 	reg    *prometheus.Registry
 	m      *metrics.Metrics
 	c      *coordinator.Coordinator
+	// informers is the cache the store watches with.
+	informers *informertest.FakeInformers
 }
 
 func newEnv(t *testing.T) *env {
@@ -129,9 +136,14 @@ func newEnvWithConfig(t *testing.T, raw string) *env {
 		client: fake.NewClientBuilder().WithScheme(scheme).
 			WithStatusSubresource(&v1alpha1.Runner{}, &v1alpha1.AgentTask{}, &v1alpha1.AgentSession{}, &v1alpha1.Subscription{}).
 			Build(),
-		cfg:    cfg,
-		access: &fakeAccess{denied: map[string]string{}},
-		reg:    prometheus.NewRegistry(),
+		cfg:       cfg,
+		access:    &fakeAccess{denied: map[string]string{}},
+		reg:       prometheus.NewRegistry(),
+		informers: &informertest.FakeInformers{Scheme: scheme},
+	}
+	e.subs, err = e.informers.FakeInformerFor(e.ctx, &v1alpha1.Subscription{})
+	if err != nil {
+		t.Fatal(err)
 	}
 	e.m = metrics.New(e.reg)
 	e.start()
@@ -143,7 +155,7 @@ func (e *env) start() {
 	e.t.Helper()
 	c, err := coordinator.Start(e.ctx, coordinator.Options{
 		Config:  e.cfg,
-		Store:   store.New(e.client, e.client, e.cfg.Namespaces()),
+		Store:   store.New(e.client, e.client, e.informers, e.cfg.Namespaces()),
 		Access:  e.access,
 		Clock:   e.clk,
 		Metrics: e.m,
@@ -194,7 +206,7 @@ type runner struct {
 func registration(org, name string, mods ...func(*runnerapi.RegisterRequest)) runnerapi.RegisterRequest {
 	req := runnerapi.RegisterRequest{
 		Organization: org, Name: name, Slots: 1,
-		Harnesses: []runnerapi.Harness{{Name: "claude", Subscription: claude1, Provider: "anthropic"}},
+		Harnesses: []runnerapi.Harness{{Name: claudeHarness, Subscription: claude1, Provider: anthropic}},
 	}
 	for _, m := range mods {
 		m(&req)

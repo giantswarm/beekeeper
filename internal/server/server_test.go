@@ -32,6 +32,8 @@ import (
 	clocktesting "k8s.io/utils/clock/testing"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/cache"
+	"sigs.k8s.io/controller-runtime/pkg/cache/informertest"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -47,10 +49,12 @@ import (
 )
 
 // Each replica runs a real manager and HTTP listeners. The fake resource client
-// backs the coordinator and a shared client-go client backs both Lease locks.
+// and fake informers back the coordinator, and a shared client-go client backs
+// both Lease locks.
 type replica struct {
 	manager.Manager
 	resources client.Client
+	informers cache.Cache
 	urls      map[string]string
 	stop      context.CancelFunc
 	done      chan struct{}
@@ -59,6 +63,7 @@ type replica struct {
 
 func (r *replica) GetClient() client.Client    { return r.resources }
 func (r *replica) GetAPIReader() client.Reader { return r.resources }
+func (r *replica) GetCache() cache.Cache       { return r.informers }
 func (r *replica) Add(service manager.Runnable) error {
 	if srv, ok := service.(*manager.Server); ok {
 		ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -93,7 +98,10 @@ func startReplica(t *testing.T, cfg *config.Config, lock *resourcelock.LeaseLock
 		t.Fatal(err)
 	}
 	ctx, cancel := context.WithCancel(t.Context())
-	r := &replica{Manager: mgr, resources: resources, urls: map[string]string{}, stop: cancel, done: make(chan struct{})}
+	r := &replica{
+		Manager: mgr, resources: resources, informers: &informertest.FakeInformers{Scheme: resources.Scheme()},
+		urls: map[string]string{}, stop: cancel, done: make(chan struct{}),
+	}
 	if err := addServices(ctx, r, cfg, lease, clk, slog.New(slog.DiscardHandler), prometheus.NewRegistry()); err != nil {
 		cancel()
 		t.Fatal(err)

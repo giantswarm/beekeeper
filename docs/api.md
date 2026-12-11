@@ -82,6 +82,15 @@ even pace (the elapsed share of the week) and its short window is below its
 stop threshold. Work that finishes something already started may run ahead of
 pace by the headroom. A reading older than `staleAfter` counts as no room.
 
+Beekeeper creates a Subscription when a runner registers a harness naming one
+that doesn't exist yet. People may also declare one, such as an unpaced API
+key, through GitOps or `kubectl`, and change its spec at any time; its status
+is Beekeeper's. The leader watches Subscriptions, so one created, changed or
+deleted outside Beekeeper takes effect at once, without a restart: the next
+placement uses its spec, and runners may name it when they register. The
+runners of a deleted Subscription get no task on its harness until a
+registration creates it again.
+
 ## Generating
 
 The deepcopy functions and the CustomResourceDefinitions are generated:

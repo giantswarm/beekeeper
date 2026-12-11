@@ -121,7 +121,7 @@ func addServices(ctx context.Context, mgr manager.Manager, cfg *config.Config, l
 	coordinate := func(ctx context.Context) error {
 		c, err := coordinator.Start(ctx, coordinator.Options{
 			Config:  cfg,
-			Store:   store.New(mgr.GetClient(), mgr.GetAPIReader(), cfg.Namespaces()).WithWriteCheck(lease.check),
+			Store:   store.New(mgr.GetClient(), mgr.GetAPIReader(), mgr.GetCache(), cfg.Namespaces()).WithWriteCheck(lease.check),
 			Access:  auth.NewSubjectAccessReviewer(mgr.GetClient(), cfg.HostAccess),
 			Clock:   clk,
 			Metrics: m,

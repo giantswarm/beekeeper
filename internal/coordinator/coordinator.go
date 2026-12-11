@@ -3,7 +3,8 @@
 //
 // It is the only writer of their status. Every input change (an offered or
 // canceled task, a registered runner, a stream opened or closed, an answer,
-// a session report, a pressure or usage report) runs placement.Place and
+// a session report, a pressure or usage report, a Subscription created,
+// changed or deleted outside Beekeeper) runs placement.Place and
 // acts on its decisions at once: an offer is persisted, then sent on the
 // runner's stream. One timer wakes it at the next instant a decision can
 // change on its own: an offer's answer window, a heartbeat lease, the end
@@ -140,7 +141,9 @@ type Coordinator struct {
 	// sessions and subs are as stored.
 	sessions map[key]*v1alpha1.AgentSession
 	subs     map[key]*v1alpha1.Subscription
-	timer    clock.Timer
+	// unwatch stops the watch of Subscriptions.
+	unwatch func()
+	timer   clock.Timer
 	// timerAt is when the timer fires, zero when none is armed.
 	timerAt time.Time
 	// failed is set when a write failed, to wake again soon.
@@ -153,12 +156,9 @@ type Coordinator struct {
 // Start loads every resource of the organizations' namespaces and starts
 // coordinating them. Each started task's heartbeat lease and each offer's
 // answer window start now, so runners have time to reconnect to a new
-// leader. The coordinator stops when ctx ends or Stop is called.
+// leader. It watches Subscriptions, which people also write, from then on.
+// The coordinator stops when ctx ends or Stop is called.
 func Start(ctx context.Context, o Options) (*Coordinator, error) {
-	snap, err := o.Store.Load(ctx)
-	if err != nil {
-		return nil, fmt.Errorf("load: %w", err)
-	}
 	c := &Coordinator{
 		cfg:       o.Config,
 		policy:    o.Config.Policy(),
@@ -178,23 +178,15 @@ func Start(ctx context.Context, o Options) (*Coordinator, error) {
 	c.settled = sync.NewCond(&c.mu)
 	c.ctx, c.cancel = context.WithCancel(context.WithoutCancel(ctx))
 
-	now := c.clock.Now()
-	for i := range snap.Runners {
-		r := &snap.Runners[i]
-		c.runners[keyOf(r)] = &runner{obj: r}
-	}
-	for i := range snap.Tasks {
-		t := &task{obj: &snap.Tasks[i], heartbeat: now, offerSince: now, progressAt: now}
-		c.tasks[keyOf(t.obj)] = t
-	}
-	for i := range snap.Sessions {
-		c.sessions[keyOf(&snap.Sessions[i])] = &snap.Sessions[i]
-	}
-	for i := range snap.Subscriptions {
-		c.subs[keyOf(&snap.Subscriptions[i])] = &snap.Subscriptions[i]
-	}
-
+	// What the watch reports waits for the lock, so it applies after the
+	// load.
 	c.mu.Lock()
+	if err := c.load(ctx); err != nil {
+		c.stopped = true
+		c.mu.Unlock()
+		c.cancel()
+		return nil, err
+	}
 	// No runner holds a stream to a leader that just started.
 	for _, r := range c.runners {
 		c.writeRunner(ctx, r, func(o *v1alpha1.Runner) { o.Status.Connected = false })
@@ -214,8 +206,39 @@ func Start(ctx context.Context, o Options) (*Coordinator, error) {
 	return c, nil
 }
 
-// Stop closes every stream and stops the timer. Later calls fail with
-// ErrUnavailable.
+// load watches Subscriptions, then reads every resource. A change between
+// the two comes through the watch, so none is missed.
+func (c *Coordinator) load(ctx context.Context) error {
+	unwatch, err := c.store.WatchSubscriptions(ctx, c.observeSubscription)
+	if err != nil {
+		return err
+	}
+	snap, err := c.store.Load(ctx)
+	if err != nil {
+		unwatch()
+		return fmt.Errorf("load: %w", err)
+	}
+	c.unwatch = unwatch
+	now := c.clock.Now()
+	for i := range snap.Runners {
+		r := &snap.Runners[i]
+		c.runners[keyOf(r)] = &runner{obj: r}
+	}
+	for i := range snap.Tasks {
+		t := &task{obj: &snap.Tasks[i], heartbeat: now, offerSince: now, progressAt: now}
+		c.tasks[keyOf(t.obj)] = t
+	}
+	for i := range snap.Sessions {
+		c.sessions[keyOf(&snap.Sessions[i])] = &snap.Sessions[i]
+	}
+	for i := range snap.Subscriptions {
+		c.subs[keyOf(&snap.Subscriptions[i])] = &snap.Subscriptions[i]
+	}
+	return nil
+}
+
+// Stop closes every stream, stops the timer and the watch. Later calls fail
+// with ErrUnavailable.
 func (c *Coordinator) Stop() {
 	c.mu.Lock()
 	if c.stopped {
@@ -234,6 +257,7 @@ func (c *Coordinator) Stop() {
 	}
 	c.settled.Broadcast()
 	c.mu.Unlock()
+	c.unwatch()
 	c.cancel()
 	<-c.done
 }
