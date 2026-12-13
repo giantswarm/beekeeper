@@ -222,7 +222,7 @@ func TestContainerArgsGitAccess(t *testing.T) {
 // A profile's limits reach Docker as --cpus, --memory and an equal
 // --memory-swap; a profile without them leaves the container uncapped.
 func TestContainerArgsLimits(t *testing.T) {
-	o := runnerapi.Offer{Task: "task"}
+	o := runnerapi.Offer{Task: "limits"}
 	p := profile("https://model.example.org")
 	p.Image = platformImages[codex]
 	limited := func(args []string) bool {
