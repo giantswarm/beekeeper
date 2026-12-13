@@ -13,6 +13,8 @@ import (
 )
 
 const (
+	// anthropic is the provider whose logins take their own headers.
+	anthropic = "anthropic"
 	// anthropicOAuthBeta is the beta flag Anthropic's API requires with a
 	// subscription's OAuth token.
 	anthropicOAuthBeta = "oauth-2025-04-20"
@@ -59,10 +61,10 @@ func (t *credentialTransport) RoundTrip(r *http.Request) (*http.Response, error)
 	r.Header.Del("Authorization")
 	r.Header.Del("X-Api-Key")
 	switch {
-	case t.provider == "anthropic" && strings.HasPrefix(login, "sk-ant-oat"):
+	case t.provider == anthropic && strings.HasPrefix(login, "sk-ant-oat"):
 		r.Header.Set("Authorization", "Bearer "+login)
 		r.Header.Set("Anthropic-Beta", withBeta(r.Header.Get("Anthropic-Beta"), anthropicOAuthBeta))
-	case t.provider == "anthropic":
+	case t.provider == anthropic:
 		r.Header.Set("X-Api-Key", login)
 	default:
 		r.Header.Set("Authorization", "Bearer "+login)
@@ -100,7 +102,7 @@ func (t *credentialTransport) forget() {
 // checkout and returns the first line it prints. Its output and stderr never
 // appear in an error.
 func runCredentialCommand(ctx context.Context, command []string) (string, error) {
-	cmd := exec.CommandContext(ctx, command[0], command[1:]...) // #nosec G204 -- the host's own configuration names the command.
+	cmd := exec.CommandContext(ctx, command[0], command[1:]...) // #nosec G204 G702 -- the host's own configuration names the command, without a shell.
 	cmd.Dir = "/"
 	cmd.Env = os.Environ()
 	out, err := cmd.Output()

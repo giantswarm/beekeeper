@@ -12,9 +12,11 @@ import (
 	"time"
 )
 
+// Fixtures shaped like the providers' logins; none is a credential.
 const (
 	oauthLogin  = "sk-ant-oat01-host"
-	apiKeyLogin = "sk-ant-api03-host"
+	apiKeyLogin = "sk-ant-api03-host" // #nosec G101 -- fixture.
+	hostToken   = "host-token"
 )
 
 // The host's login replaces whatever the session sent, in the form the
@@ -25,10 +27,10 @@ func TestCredentialTransportHeaders(t *testing.T) {
 		name, provider, login, beta string
 		wantAuth, wantKey, wantBeta string
 	}{
-		{"oauth", "anthropic", oauthLogin, "", "Bearer " + oauthLogin, "", anthropicOAuthBeta},
-		{"oauth keeps the session's flags", "anthropic", oauthLogin, "claude-code-20250219, " + anthropicOAuthBeta, "Bearer " + oauthLogin, "", "claude-code-20250219," + anthropicOAuthBeta},
-		{"api key", "anthropic", apiKeyLogin, "claude-code-20250219", "", apiKeyLogin, "claude-code-20250219"},
-		{"bearer", "openai", "host-token", "", "Bearer host-token", "", ""},
+		{"oauth", anthropic, oauthLogin, "", "Bearer " + oauthLogin, "", anthropicOAuthBeta},
+		{"oauth keeps the session's flags", anthropic, oauthLogin, "claude-code-20250219, " + anthropicOAuthBeta, "Bearer " + oauthLogin, "", "claude-code-20250219," + anthropicOAuthBeta},
+		{"api key", anthropic, apiKeyLogin, "claude-code-20250219", "", apiKeyLogin, "claude-code-20250219"},
+		{"bearer", "openai", hostToken, "", "Bearer host-token", "", ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			ct := testCredentialTransport(tc.provider, tc.login, func(r *http.Request) (*http.Response, error) {
@@ -64,7 +66,7 @@ func TestCredentialTransportHeaders(t *testing.T) {
 func TestCredentialTransportCaches(t *testing.T) {
 	now := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
 	status := http.StatusOK
-	ct := testCredentialTransport("anthropic", oauthLogin, func(*http.Request) (*http.Response, error) {
+	ct := testCredentialTransport(anthropic, oauthLogin, func(*http.Request) (*http.Response, error) {
 		resp := okResponse()
 		resp.StatusCode = status
 		return resp, nil
@@ -105,7 +107,7 @@ func TestCredentialTransportCaches(t *testing.T) {
 // carry the command's output.
 func TestCredentialTransportFailure(t *testing.T) {
 	calls := 0
-	ct := testCredentialTransport("anthropic", "", func(*http.Request) (*http.Response, error) {
+	ct := testCredentialTransport(anthropic, "", func(*http.Request) (*http.Response, error) {
 		calls++
 		return okResponse(), nil
 	})
@@ -134,13 +136,13 @@ func TestRunCredentialCommand(t *testing.T) {
 // without a command, or beside another transport, is refused.
 func TestNewProfileCredential(t *testing.T) {
 	p := profile("https://model.example.org")
-	p.Credential = []string{"printf", "%s", "host-token"}
+	p.Credential = []string{"printf", "%s", hostToken}
 	e, err := New(Config{Directory: filepath.Join(t.TempDir(), "sessions"), Profiles: []Profile{p}})
 	if err != nil {
 		t.Fatal(err)
 	}
 	got := e.profiles[[3]string{p.Harness, p.Subscription, p.Provider}].Transport
-	if ct, ok := got.(*credentialTransport); !ok || ct.provider != p.Provider || ct.command[2] != "host-token" {
+	if ct, ok := got.(*credentialTransport); !ok || ct.provider != p.Provider || ct.command[2] != hostToken {
 		t.Fatalf("transport %T", got)
 	}
 	for _, bad := range []Profile{
