@@ -100,6 +100,10 @@ type edge struct {
 	dropOnce      atomic.Bool
 	deny          bool
 	gets, cancels atomic.Int32
+	// failCancels fails that many CancelTask calls as unavailable.
+	failCancels atomic.Int32
+	// cancelSeen receives a value on each CancelTask call.
+	cancelSeen chan struct{}
 }
 
 func (f *edge) snapshot() *pb.Task {
@@ -172,6 +176,14 @@ func (f *edge) CancelTask(ctx context.Context, req *pb.CancelTaskRequest) (*pb.T
 		return nil, err
 	}
 	f.cancels.Add(1)
+	select {
+	case f.cancelSeen <- struct{}{}:
+	default:
+	}
+	if f.failCancels.Load() > 0 {
+		f.failCancels.Add(-1)
+		return nil, status.Error(codes.Unavailable, "edge unavailable")
+	}
 	if f.gone.Load() {
 		return nil, status.Error(codes.NotFound, "task not found")
 	}
@@ -197,7 +209,8 @@ type lab struct {
 
 func newLab(t *testing.T) *lab {
 	t.Helper()
-	f := &edge{state: working, changed: make(chan struct{}), subscribed: make(chan struct{}, 4), disconnected: make(chan struct{}, 4)}
+	f := &edge{state: working, changed: make(chan struct{}), subscribed: make(chan struct{}, 4), disconnected: make(chan struct{}, 4),
+		cancelSeen: make(chan struct{}, 8)}
 	ln := bufconn.Listen(1024 * 1024)
 	srv := grpc.NewServer()
 	pb.RegisterA2AServiceServer(srv, f)
@@ -573,6 +586,88 @@ func TestPolicyRefusal(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A session that can no longer follow its turn stops the turn before it
+// reports its end, so the coordinator never ends, or places again, a task
+// whose turn still runs.
+func TestLostTurnStopsBeforeTheSessionEnds(t *testing.T) {
+	for _, tc := range []struct {
+		name    string
+		prepare func(*edge)
+		phase   api.SessionPhase
+		reason  string
+		cancels int32
+	}{
+		{"canceled", func(*edge) {}, api.SessionFailed, "the turn was canceled", 1},
+		{"gone", func(f *edge) { f.gone.Store(true) }, api.SessionFailed, "kagent no longer knows the turn", 1},
+		{"finished meanwhile", func(f *edge) { f.finish(complete, `{"summary":"finished before the cancel"}`) }, api.SessionSucceeded, "", 1},
+		{"cancel retried", func(f *edge) { f.failCancels.Store(1) }, api.SessionFailed, "the turn was canceled", 2},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			l := newLab(t)
+			l.edge.deny = true
+			tc.prepare(l.edge)
+			e := makeExecutor(t, l.cfg)
+			reports := make(chan runnerapi.SessionReport, 3)
+			if err := e.Start(caller(t.Context()), offer, func(r runnerapi.SessionReport) { reports <- r }); err != nil {
+				t.Fatal(err)
+			}
+			receive(t, reports)
+			end := receive(t, reports)
+			if end.Phase != tc.phase || !strings.Contains(end.Reason, tc.reason) || l.edge.cancels.Load() != tc.cancels {
+				t.Fatalf("end: %+v, CancelTask calls %d, want %d", end, l.edge.cancels.Load(), tc.cancels)
+			}
+			if tc.phase == api.SessionSucceeded {
+				if end.Result == nil || end.Result.Summary != "finished before the cancel" {
+					t.Fatalf("result: %+v", end.Result)
+				}
+			} else if !strings.Contains(end.Reason, "follow A2A turn: ") || !strings.Contains(end.Reason, "policy refusal") {
+				t.Fatalf("reason: %s", end.Reason)
+			}
+			// The record says the turn settled before the report; it is
+			// retired right after.
+			if r, err := e.load(taskName); !errors.Is(err, os.ErrNotExist) && (err != nil || !r.Ended) {
+				t.Fatalf("record after the stopped turn: %+v, %v", r, err)
+			}
+		})
+	}
+}
+
+// A runner that shuts down while it stops a lost turn reports nothing and
+// keeps the turn's record, so the restarted runner stops it and reports.
+func TestLostTurnResumesAfterRestart(t *testing.T) {
+	l := newLab(t)
+	l.edge.deny = true
+	l.edge.ackOnly.Store(true)
+	ctx, detach := context.WithCancel(caller(t.Context()))
+	defer detach()
+	reports := make(chan runnerapi.SessionReport, 3)
+	if err := makeExecutor(t, l.cfg).Start(ctx, offer, func(r runnerapi.SessionReport) { reports <- r }); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, reports)
+	receive(t, l.edge.cancelSeen) // Acknowledged, not settled.
+	detach()
+	restarted := makeExecutor(t, l.cfg)
+	tasks, err := restarted.Pending()
+	if err != nil || !slices.Equal(tasks, []string{taskName}) {
+		t.Fatalf("pending after shutdown: %v, %v", tasks, err)
+	}
+	l.edge.ackOnly.Store(false)
+	resumed := make(chan runnerapi.SessionReport, 3)
+	if err := restarted.Resume(caller(t.Context()), taskName, func(r runnerapi.SessionReport) { resumed <- r }); err != nil {
+		t.Fatal(err)
+	}
+	receive(t, resumed)
+	if end := receive(t, resumed); end.Phase != api.SessionFailed || !strings.Contains(end.Reason, "the turn was canceled") {
+		t.Fatalf("resumed end: %+v", end)
+	}
+	select {
+	case r := <-reports:
+		t.Fatalf("the detached session reported: %+v", r)
+	default:
 	}
 }
 
