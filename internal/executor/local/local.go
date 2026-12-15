@@ -244,7 +244,7 @@ func (e *Executor) run(ctx context.Context, s *session, p Profile, o runnerapi.O
 	defer func() { _ = file.Close() }()
 	j := &journal{task: o.Task, location: location, file: file, report: report}
 	proxyCtx, closeProxy := context.WithCancel(ctx)
-	socket, shutdown, runErr := serveSocket(proxyCtx, sessionProxy{profile: p, repo: o.Repo, access: e.gitAccess, gitTransport: e.gitTransport, login: gitLogin, pushed: j.push})
+	socket, shutdown, runErr := serveSocket(proxyCtx, sessionProxy{profile: p, repo: o.Repo, branch: o.Branch, access: e.gitAccess, gitTransport: e.gitTransport, login: gitLogin, pushed: j.push})
 	if runErr != nil {
 		closeProxy()
 		return terminal, runErr

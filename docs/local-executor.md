@@ -49,6 +49,8 @@ The host proxy forwards model requests to the selected subscription. What it ser
 
 Under `none` the session has no git: the container gets no checkout and no git remote at the host, the proxy refuses every git request and never calls the credential helper. Under `read` and `write` the proxy serves smart HTTP for the offered GitHub repository only. It obtains the host's git login from the credential helper after checking the route, applies the login to the outbound request and refuses redirects. The harness can commit with the configured public author name and email; pushing needs `write`. An existing offered branch is checked out. A new branch starts at the remote default branch.
 
+A push may update only the offered branch. Before the host's login is read, the proxy reads the push's ref updates and refuses the whole push if any of them updates another ref, such as the default branch, a tag or another branch, or deletes the offered branch. A session offered no branch can't push at all. Creating the branch and force-pushing it are allowed. Git shows the reason for each refused ref as `[remote rejected] … (beekeeper: …)`, and nothing reaches GitHub. Signed pushes aren't supported.
+
 Docker removes the workspace and home when the session ends. Pushed commits remain on GitHub. The runner's private session directory keeps a JSON-lines transcript of assistant text, progress and the outcome. Known credential patterns are redacted. The executor discards raw tool arguments, tool output and CLI stderr. The transcript location in each report is a host path the runner can read for upload.
 
 ## Verify locally

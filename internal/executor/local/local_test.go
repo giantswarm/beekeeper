@@ -85,14 +85,18 @@ func TestProxyRoutes(t *testing.T) {
 			})
 			p := profile("https://model.example.org")
 			p.Transport = f
-			h := sessionProxy{profile: p, repo: testRepo, access: executor.GitWrite, gitTransport: f, login: func(_ context.Context, repo string) (string, string, error) {
+			h := sessionProxy{profile: p, repo: testRepo, branch: testBranch, access: executor.GitWrite, gitTransport: f, login: func(_ context.Context, repo string) (string, string, error) {
 				logins++
 				if repo != testRepo {
 					t.Error(repo)
 				}
 				return fixtureUser, fixtureLogin, nil
 			}, pushed: func() {}}
-			request := httptest.NewRequest(tc.method, tc.path, nil)
+			var body io.Reader
+			if strings.HasSuffix(tc.path, receivePack) {
+				body = strings.NewReader(pushBody(update(zeroID, oneID, "refs/heads/"+testBranch)))
+			}
+			request := httptest.NewRequest(tc.method, tc.path, body)
 			request.Header.Set("Authorization", "Bearer untrusted")
 			request.Header.Set("X-Api-Key", "untrusted")
 			request.Header.Set("Cookie", "untrusted")
@@ -163,12 +167,16 @@ func TestProxyGitAccess(t *testing.T) {
 			})
 			p := profile("https://model.example.org")
 			p.Transport = upstream
-			h := sessionProxy{profile: p, repo: testRepo, access: tc.access, gitTransport: upstream,
+			h := sessionProxy{profile: p, repo: testRepo, branch: testBranch, access: tc.access, gitTransport: upstream,
 				login: func(context.Context, string) (string, string, error) {
 					logins++
 					return fixtureUser, fixtureLogin, nil
 				}, pushed: func() { pushes++ }}
-			request := httptest.NewRequest(tc.req.method, tc.req.path, nil)
+			var body io.Reader
+			if tc.req == push {
+				body = strings.NewReader(pushBody(update(zeroID, oneID, "refs/heads/"+testBranch)))
+			}
+			request := httptest.NewRequest(tc.req.method, tc.req.path, body)
 			request.Header.Set("Authorization", "Bearer untrusted")
 			request.Header.Set("Content-Type", tc.req.ctype)
 			response := httptest.NewRecorder()
