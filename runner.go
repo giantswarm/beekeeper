@@ -59,7 +59,27 @@ func newLocalExecutor(cfg runner.Config) (executor.Executor, error) {
 	}
 	settings.ResolveContext = cfg.ResolveContext
 	settings.GitAccess = cfg.Git.Access
+	if settings.Muster != nil {
+		token, err := musterToken(cfg, settings.Muster.Audience)
+		if err != nil {
+			return nil, err
+		}
+		settings.MusterToken = token
+	}
 	return local.New(settings)
+}
+
+// musterToken is the runner login's token for muster: the host's own login,
+// for muster's audience alone, never the token the runner sends Beekeeper.
+func musterToken(cfg runner.Config, audience string) (func(context.Context) (string, error), error) {
+	if cfg.Login == nil || audience == "" || len(cfg.Login.Audiences[audience]) == 0 {
+		return nil, errors.New("muster.audience must name one of login.audiences")
+	}
+	source, err := login.NewSource(*cfg.Login)
+	if err != nil {
+		return nil, err
+	}
+	return func(ctx context.Context) (string, error) { return source.Audience(ctx, audience) }, nil
 }
 
 const runnerUsage = `Usage:

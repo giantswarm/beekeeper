@@ -24,6 +24,10 @@ type Profile struct {
 	// Image and Toolchains override the local platform pins when an installation upgrades.
 	Image      string
 	Toolchains map[string]string
+	// Workspace is the workspace-manager workspace whose repositories the
+	// profile's sessions reach with the person's grant, through muster.
+	// Without one, they use the host's git login.
+	Workspace string
 }
 
 const (
