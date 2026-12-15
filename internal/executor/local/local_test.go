@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/http/cgi" // #nosec G504 -- local fixture on Go 1.27, exercises the installed git-http-backend.
 	"net/http/httptest"
 	"os"
 	"os/exec"
@@ -442,8 +441,7 @@ func fixtureGitHub(t *testing.T) (http.RoundTripper, string) {
 	bare := filepath.Join(root, "project.git")
 	gitFixture(t, "clone", "--bare", seed, bare)
 	gitFixture(t, "--git-dir", bare, "config", "http.receivepack", "true")
-	backend := &cgi.Handler{Path: filepath.Join(gitFixture(t, "--exec-path"), "git-http-backend"), Env: []string{"GIT_PROJECT_ROOT=" + root, "GIT_HTTP_EXPORT_ALL=1"}}
-	server := httptest.NewServer(backend)
+	server := httptest.NewServer(gitBackend(t, bare))
 	t.Cleanup(server.Close)
 	return roundTrip(func(r *http.Request) (*http.Response, error) {
 		u, p, ok := r.BasicAuth()
@@ -456,6 +454,61 @@ func fixtureGitHub(t *testing.T) (http.RoundTripper, string) {
 		r2.URL.Path = strings.TrimPrefix(r.URL.Path, "/example")
 		return http.DefaultTransport.RoundTrip(r2)
 	}), bare
+}
+
+// gitBackend serves git's smart HTTP protocol for the bare repository with
+// git's own upload-pack and receive-pack. Every git install has them;
+// git-http-backend is packaged separately on some systems.
+func gitBackend(t *testing.T, bare string) http.Handler {
+	t.Helper()
+	prefix := "/" + filepath.Base(bare) + "/"
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		var service string
+		advertise := r.Method == http.MethodGet
+		switch rest := strings.TrimPrefix(r.URL.Path, prefix); {
+		case !strings.HasPrefix(r.URL.Path, prefix):
+		case advertise && rest == "info/refs" && r.URL.RawQuery == "service="+uploadPack:
+			service = uploadPack
+		case advertise && rest == "info/refs" && r.URL.RawQuery == "service="+receivePack:
+			service = receivePack
+		case r.Method == http.MethodPost && (rest == uploadPack || rest == receivePack):
+			service = rest
+		}
+		if service == "" {
+			http.NotFound(w, r)
+			return
+		}
+		args := []string{"upload-pack", "--stateless-rpc"}
+		if service == receivePack {
+			args[0] = "receive-pack"
+		}
+		if advertise {
+			args = append(args, "--advertise-refs")
+		}
+		v2 := strings.Contains(r.Header.Get("Git-Protocol"), "version=2")
+		cmd := exec.CommandContext(t.Context(), "git", append(args, bare)...) // #nosec G204 G702 -- fixed fixture commands on the fixture repository.
+		cmd.Env = os.Environ()
+		if v2 {
+			cmd.Env = append(cmd.Env, "GIT_PROTOCOL=version=2")
+		}
+		cmd.Stdin = r.Body
+		var out, stderr bytes.Buffer
+		cmd.Stdout, cmd.Stderr = &out, &stderr
+		if err := cmd.Run(); err != nil {
+			t.Logf("fixture %s: %v: %s", service, err, stderr.String())
+			http.Error(w, "fixture git failed", http.StatusInternalServerError)
+			return
+		}
+		if advertise {
+			w.Header().Set("Content-Type", "application/x-"+service+"-advertisement")
+			if !v2 {
+				_, _ = io.WriteString(w, pktLine("# service="+service+"\n")+"0000")
+			}
+		} else {
+			w.Header().Set("Content-Type", "application/x-"+service+"-result")
+		}
+		_, _ = w.Write(out.Bytes())
+	})
 }
 
 func TestPushStatus(t *testing.T) {
