@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -21,18 +24,34 @@ import (
 // refreshBefore is how long before its expiry an ID token is refreshed.
 const refreshBefore = 5 * time.Minute
 
-// state is a login, as its file keeps it.
+// state is a login, as its file keeps it: Beekeeper's ID token, and those
+// of the configured audiences by name.
 type state struct {
-	Issuer       string    `json:"issuer"`
-	ClientID     string    `json:"clientID"`
-	IDToken      string    `json:"idToken"`
-	RefreshToken string    `json:"refreshToken"`
-	Expiry       time.Time `json:"expiry"`
+	Issuer       string           `json:"issuer"`
+	ClientID     string           `json:"clientID"`
+	IDToken      string           `json:"idToken"`
+	RefreshToken string           `json:"refreshToken"`
+	Expiry       time.Time        `json:"expiry"`
+	Audiences    map[string]token `json:"audiences,omitempty"`
 }
 
-// state makes a login of a token response. An issuer that doesn't rotate
-// refresh tokens leaves the previous one in force.
-func (c Config) state(t *oauth2.Token, previous string) (state, error) {
+// token is an audience's ID token.
+type token struct {
+	IDToken string    `json:"idToken"`
+	Expiry  time.Time `json:"expiry"`
+}
+
+// token is the ID token of name, "" for Beekeeper's.
+func (s state) token(name string) token {
+	if name == "" {
+		return token{IDToken: s.IDToken, Expiry: s.Expiry}
+	}
+	return s.Audiences[name]
+}
+
+// state adds a token response to the login s as name's token. An issuer
+// that doesn't rotate refresh tokens leaves the previous one in force.
+func (c Config) state(s state, t *oauth2.Token, name string) (state, error) {
 	id, _ := t.Extra("id_token").(string)
 	if id == "" {
 		return state{}, errors.New("the issuer returned no ID token: request the openid scope")
@@ -41,11 +60,71 @@ func (c Config) state(t *oauth2.Token, previous string) (state, error) {
 	if err != nil {
 		return state{}, err
 	}
-	s := state{Issuer: c.IssuerURL, ClientID: c.ClientID, IDToken: id, RefreshToken: cmp.Or(t.RefreshToken, previous), Expiry: exp}
+	s.Issuer, s.ClientID, s.RefreshToken = c.IssuerURL, c.ClientID, cmp.Or(t.RefreshToken, s.RefreshToken)
 	if s.RefreshToken == "" {
 		return state{}, errors.New("the issuer returned no refresh token: request the offline_access scope")
 	}
+	if name == "" {
+		s.IDToken, s.Expiry = id, exp
+		return s, nil
+	}
+	s.Audiences = maps.Clone(s.Audiences)
+	if s.Audiences == nil {
+		s.Audiences = map[string]token{}
+	}
+	s.Audiences[name] = token{IDToken: id, Expiry: exp}
 	return s, nil
+}
+
+// refresh refreshes a login for name's scopes alone, "" for Beekeeper's.
+// x/oauth2 sends no scope with a refresh, so the issuer would issue the
+// login's scopes, every audience's.
+func (c Config) refresh(ctx context.Context, client *http.Client, endpoint oauth2.Endpoint, refreshToken, name string) (*oauth2.Token, error) {
+	scopes, err := c.scopes(name)
+	if err != nil {
+		return nil, err
+	}
+	form := url.Values{
+		"grant_type":    {"refresh_token"},
+		"refresh_token": {refreshToken},
+		"client_id":     {c.ClientID},
+		"scope":         {strings.Join(scopes, " ")},
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint.TokenURL, strings.NewReader(form.Encode()))
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+	req.Header.Set("Accept", "application/json")
+	resp, err := client.Do(req) // #nosec G704 -- the issuer's discovered token endpoint.
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	var answer struct {
+		AccessToken  string `json:"access_token"`
+		TokenType    string `json:"token_type"`
+		RefreshToken string `json:"refresh_token"`
+		IDToken      string `json:"id_token"`
+		ExpiresIn    int64  `json:"expires_in"`
+		Error        string `json:"error"`
+	}
+	_ = json.Unmarshal(body, &answer)
+	if resp.StatusCode/100 != 2 {
+		return nil, &oauth2.RetrieveError{Response: resp, Body: body, ErrorCode: answer.Error}
+	}
+	if answer.AccessToken == "" {
+		return nil, errors.New("the issuer's refresh returned no access token")
+	}
+	t := &oauth2.Token{AccessToken: answer.AccessToken, TokenType: answer.TokenType, RefreshToken: answer.RefreshToken}
+	if answer.ExpiresIn > 0 {
+		t.Expiry = time.Now().Add(time.Duration(answer.ExpiresIn) * time.Second)
+	}
+	return t.WithExtra(map[string]any{"id_token": answer.IDToken}), nil
 }
 
 // expiry reads an ID token's exp. Beekeeper verifies the token; the runner
@@ -64,7 +143,7 @@ func expiry(idToken string) (time.Time, error) {
 	return time.Time{}, errors.New("the issuer's ID token has no expiry")
 }
 
-func (s state) fresh() bool { return time.Until(s.Expiry) > refreshBefore }
+func (t token) fresh() bool { return t.IDToken != "" && time.Until(t.Expiry) > refreshBefore }
 
 // read reads the login of the configured issuer and client.
 func (c Config) read() (state, error) {
@@ -108,7 +187,8 @@ func (s state) write(file string) error {
 }
 
 // Source is the runner's bearer for Beekeeper: the ID token of the host's
-// login, refreshed when it expires within five minutes.
+// login, refreshed when it expires within five minutes. Audience gives the
+// login's token for one of the configured audiences in the same way.
 type Source struct {
 	cfg    Config
 	client *http.Client
@@ -129,14 +209,32 @@ func NewSource(cfg Config) (*Source, error) {
 	return &Source{cfg: cfg, client: client}, nil
 }
 
-// Token returns the host's ID token. It reads the login file on every call,
-// so a new login takes effect at once. Processes that share the file
-// refresh it in turn under a lock: an issuer that rotates refresh tokens
-// refuses one that was spent.
-func (s *Source) Token(ctx context.Context) (string, error) {
+// Token returns the host's ID token for Beekeeper. It reads the login file
+// on every call, so a new login takes effect at once. Processes that share
+// the file refresh it in turn under a lock: an issuer that rotates refresh
+// tokens refuses one that was spent.
+func (s *Source) Token(ctx context.Context) (string, error) { return s.token(ctx, "") }
+
+// Audience returns the host's ID token for the configured audience name,
+// as Token does Beekeeper's. A login from before the audience was
+// configured is ErrLoginRequired: the issuer refuses the new scopes.
+func (s *Source) Audience(ctx context.Context, name string) (string, error) {
+	if name == "" {
+		return "", errors.New("an audience needs a name")
+	}
+	if _, err := s.cfg.scopes(name); err != nil {
+		return "", err
+	}
+	return s.token(ctx, name)
+}
+
+func (s *Source) token(ctx context.Context, name string) (string, error) {
 	st, err := s.cfg.read()
-	if err != nil || st.fresh() {
-		return st.IDToken, err
+	if err != nil {
+		return "", err
+	}
+	if t := st.token(name); t.fresh() {
+		return t.IDToken, nil
 	}
 	unlock, err := lock(s.cfg.File + ".lock")
 	if err != nil {
@@ -144,25 +242,27 @@ func (s *Source) Token(ctx context.Context) (string, error) {
 	}
 	defer unlock()
 	// Another process may have refreshed the login while this one waited.
-	if st, err = s.cfg.read(); err != nil || st.fresh() {
-		return st.IDToken, err
-	}
-	if st, err = s.refresh(ctx, st); err != nil {
+	if st, err = s.cfg.read(); err != nil {
 		return "", err
 	}
-	return st.IDToken, st.write(s.cfg.File)
+	if t := st.token(name); t.fresh() {
+		return t.IDToken, nil
+	}
+	if st, err = s.refresh(ctx, st, name); err != nil {
+		return "", err
+	}
+	return st.token(name).IDToken, st.write(s.cfg.File)
 }
 
-// refresh refreshes a login. An issuer that refuses is ErrLoginRequired;
-// one that doesn't answer, or fails on its side, is ErrRefreshFailed and
-// worth another try.
-func (s *Source) refresh(ctx context.Context, st state) (state, error) {
-	ctx = oidc.ClientContext(ctx, s.client)
-	endpoint, err := s.discover(ctx)
+// refresh refreshes name's token of a login. An issuer that refuses is
+// ErrLoginRequired; one that doesn't answer, or fails on its side, is
+// ErrRefreshFailed and worth another try.
+func (s *Source) refresh(ctx context.Context, st state, name string) (state, error) {
+	endpoint, err := s.discover(oidc.ClientContext(ctx, s.client))
 	if err != nil {
 		return state{}, fmt.Errorf("%w: %w", ErrRefreshFailed, err)
 	}
-	t, err := s.cfg.oauth2(endpoint).TokenSource(ctx, &oauth2.Token{RefreshToken: st.RefreshToken}).Token()
+	t, err := s.cfg.refresh(ctx, s.client, endpoint, st.RefreshToken, name)
 	var refused *oauth2.RetrieveError
 	if errors.As(err, &refused) && refused.Response != nil && refused.Response.StatusCode/100 == 4 && refused.Response.StatusCode != http.StatusTooManyRequests {
 		return state{}, fmt.Errorf("%w: the issuer refused to refresh the login: %w", ErrLoginRequired, err)
@@ -170,7 +270,7 @@ func (s *Source) refresh(ctx context.Context, st state) (state, error) {
 	if err != nil {
 		return state{}, fmt.Errorf("%w: %w", ErrRefreshFailed, err)
 	}
-	return s.cfg.state(t, st.RefreshToken)
+	return s.cfg.state(st, t, name)
 }
 
 // discover finds the issuer's token endpoint, once.
