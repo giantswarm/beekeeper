@@ -26,6 +26,7 @@ const (
 	OpCancelTask       = "cancel_task"
 	OpCapacity         = "capacity"
 	OpTask             = "task"
+	OpListSessions     = "list_sessions"
 	OpRegisterRunner   = "register_runner"
 	OpDeregisterRunner = "deregister_runner"
 	OpListRunners      = "list_runners"
@@ -346,7 +347,7 @@ func (c *Coordinator) deregister(ctx context.Context, r *runner, by auth.Caller)
 				c.m.Offers.WithLabelValues(c.organization(t.obj.Namespace), metrics.OfferWithdrawn).Inc()
 			}
 		case v1alpha1.TaskStarted, v1alpha1.TaskRunning:
-			c.endSession(ctx, t, v1alpha1.SessionLost, reason, nil, v1alpha1.Transcript{}, now)
+			c.endSession(ctx, t, v1alpha1.SessionLost, reason, nil, v1alpha1.Transcript{}, false, now)
 			_ = c.end(ctx, t, now, v1alpha1.TaskLost, reason, nil)
 		}
 	}

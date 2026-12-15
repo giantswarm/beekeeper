@@ -56,6 +56,11 @@ var (
 	capacityTool = newTool(coordinator.OpCapacity, "Check placement for a proposed task and see which gate holds it.",
 		readOnly, kindArg, fieldsArg, mcp.WithString("class", classes, mcp.DefaultString("starting")), capabilitiesArg, mcp.WithString("harness"))
 	taskTool     = newTool(coordinator.OpTask, "Read a task's placement, progress and outcome.", readOnly, handleArg)
+	sessionsTool = newTool(coordinator.OpListSessions, "List a subject's agent sessions, oldest first, with whether each is verified.",
+		readOnly, mcp.WithSchemaAdditionalProperties(false),
+		mcp.WithString("subject", mcp.Required(), mcp.MinLength(1), mcp.Description("The subject the sessions' tasks were offered for.")),
+		mcp.WithString("repo", mcp.Description("Only sessions in this repository, as owner/name.")),
+		mcp.WithString("branch", mcp.Description("Only sessions on this branch.")))
 	registerTool = newTool(coordinator.OpRegisterRunner, "Register your runner as its host, or update it.",
 		mcp.WithString("organization", mcp.Required()), mcp.WithString("name", mcp.Required()),
 		mcp.WithString("kind", mcp.Enum("local", "cluster", "responder")), mcp.WithInteger("slots", mcp.Required(), mcp.Min(0)),

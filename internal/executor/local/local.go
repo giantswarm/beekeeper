@@ -210,7 +210,7 @@ func (e *Executor) prompt(ctx context.Context, offer runnerapi.Offer) ([]byte, e
 	if err != nil {
 		return nil, err
 	}
-	return append([]byte("Perform the offered task in this workspace. End with a JSON object containing summary (string), commits, findings and questions (arrays of strings).\n"), data...), nil
+	return append([]byte("Perform the offered task in this workspace. End with a JSON object "+executor.ResultFields+"\n"), data...), nil
 }
 
 func (e *Executor) run(ctx context.Context, s *session, p Profile, o runnerapi.Offer, report func(runnerapi.SessionReport)) (runnerapi.SessionReport, error) {

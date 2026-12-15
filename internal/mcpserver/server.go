@@ -109,6 +109,7 @@ func addTools(s *server.MCPServer, log *slog.Logger) {
 	add(cancelTool, true, call.cancel)
 	add(capacityTool, true, call.capacity)
 	add(taskTool, true, call.task)
+	add(sessionsTool, true, call.sessions)
 	add(registerTool, false, call.register)
 	add(deregisterTool, false, call.deregister)
 	add(listTool, false, call.list)

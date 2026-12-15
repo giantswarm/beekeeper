@@ -33,6 +33,13 @@ type Resumer interface {
 	Resume(ctx context.Context, task string, report func(runnerapi.SessionReport)) error
 }
 
+// ResultFields tells a session what its closing JSON object contains, the
+// fields of v1alpha1.Result. It ends the sentence that asks for the object.
+const ResultFields = "containing summary (a nonempty string); commits, findings and questions (arrays of strings); " +
+	"and, where your task calls for them: head (the SHA of the branch head you leave, or reviewed or tested), " +
+	"verdict (a string, such as approved or changed for a test, or proven for a proof), record (a review record in Markdown), " +
+	"proofs (an array of {item: {text, proof}, answer}, the proof plan you confirmed), and culprit (the SHA of the commit a bisect found)."
+
 // TaskPayload encodes the offer and its bundle for the session's first message.
 // An attached bundle is authoritative. Only host references need a resolver.
 func TaskPayload(ctx context.Context, offer runnerapi.Offer, resolve func(context.Context, string) (json.RawMessage, error)) ([]byte, error) {

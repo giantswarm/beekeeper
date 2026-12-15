@@ -259,7 +259,7 @@ func (c *Coordinator) expireLeases(ctx context.Context, now time.Time) {
 			phase, reason = v1alpha1.TaskCanceled, cancelReason(t.obj)
 		}
 		c.log.Info("lease expired", "namespace", t.obj.Namespace, "task", t.obj.Name, "runner", t.obj.Status.Runner, "phase", phase)
-		c.endSession(ctx, t, v1alpha1.SessionPhase(phase), reason, nil, v1alpha1.Transcript{}, now)
+		c.endSession(ctx, t, v1alpha1.SessionPhase(phase), reason, nil, v1alpha1.Transcript{}, false, now)
 		_ = c.end(ctx, t, now, phase, reason, nil)
 	}
 }
@@ -455,8 +455,9 @@ func (c *Coordinator) withdraw(namespace, runnerName, taskName string) {
 	}
 }
 
-// endSession ends a task's current session, if it is still live.
-func (c *Coordinator) endSession(ctx context.Context, t *task, phase v1alpha1.SessionPhase, reason string, result *v1alpha1.Result, transcript v1alpha1.Transcript, now time.Time) {
+// endSession ends a task's current session, if it is still live. reported
+// says the session's runner reported the end itself, which verifies it.
+func (c *Coordinator) endSession(ctx context.Context, t *task, phase v1alpha1.SessionPhase, reason string, result *v1alpha1.Result, transcript v1alpha1.Transcript, reported bool, now time.Time) {
 	s := c.sessions[key{t.obj.Namespace, t.obj.Status.Session}]
 	if s == nil || s.Status.Phase.Ended() {
 		return
@@ -476,6 +477,7 @@ func (c *Coordinator) endSession(ctx context.Context, t *task, phase v1alpha1.Se
 		if transcript.Location != "" {
 			o.Status.Transcript = transcript
 		}
+		o.Status.Verified = reported
 	})
 }
 

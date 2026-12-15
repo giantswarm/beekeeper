@@ -217,16 +217,36 @@ type TaskView struct {
 	FirstPush    *time.Time   `json:"firstPush"`
 	Result       *ResultView  `json:"result"`
 	Placements   int32        `json:"placements"`
-	// Verified is false until signed session records exist.
+	// Verified says Beekeeper verified the record of the task's current
+	// session: its runner reported the session's end itself. It is false
+	// while the session runs, and for a session that ended by its lease.
 	Verified bool `json:"verified"`
 }
 
-// ResultView is a session's structured result.
+// ResultView is a session's structured result. A field the session left
+// out is empty: an empty string, an empty list.
 type ResultView struct {
-	Summary   string   `json:"summary"`
-	Commits   []string `json:"commits"`
-	Findings  []string `json:"findings"`
-	Questions []string `json:"questions"`
+	Summary   string      `json:"summary"`
+	Commits   []string    `json:"commits"`
+	Findings  []string    `json:"findings"`
+	Questions []string    `json:"questions"`
+	Head      string      `json:"head"`
+	Verdict   string      `json:"verdict"`
+	Record    string      `json:"record"`
+	Proofs    []ProofView `json:"proofs"`
+	Culprit   string      `json:"culprit"`
+}
+
+// ProofView is one acceptance criterion's proof.
+type ProofView struct {
+	Item   CriterionView `json:"item"`
+	Answer string        `json:"answer"`
+}
+
+// CriterionView is an acceptance criterion.
+type CriterionView struct {
+	Text  string `json:"text"`
+	Proof string `json:"proof"`
 }
 
 // Task returns a task's source for the organization's principal.
@@ -277,6 +297,9 @@ func (c *Coordinator) view(t *task, now time.Time) TaskView {
 		v.FirstPush = &fp
 	}
 	v.Result = resultView(s.Result)
+	if session := c.sessions[key{t.obj.Namespace, s.Session}]; session != nil && session.Spec.Task == t.obj.Name {
+		v.Verified = session.Status.Verified
+	}
 	return v
 }
 
@@ -284,7 +307,14 @@ func resultView(r *v1alpha1.Result) *ResultView {
 	if r == nil {
 		return nil
 	}
-	return &ResultView{Summary: r.Summary, Commits: nonNil(r.Commits), Findings: nonNil(r.Findings), Questions: nonNil(r.Questions)}
+	proofs := make([]ProofView, len(r.Proofs))
+	for i, p := range r.Proofs {
+		proofs[i] = ProofView{Item: CriterionView{Text: p.Item.Text, Proof: p.Item.Proof}, Answer: p.Answer}
+	}
+	return &ResultView{
+		Summary: r.Summary, Commits: nonNil(r.Commits), Findings: nonNil(r.Findings), Questions: nonNil(r.Questions),
+		Head: r.Head, Verdict: r.Verdict, Record: r.Record, Proofs: proofs, Culprit: r.Culprit,
+	}
 }
 
 func nonNil(s []string) []string {
@@ -343,6 +373,7 @@ func (c *Coordinator) Answer(ctx context.Context, ref RunnerRef, a runnerapi.Ans
 		Spec: v1alpha1.AgentSessionSpec{
 			Task: t.obj.Name, Subject: t.obj.Spec.Subject, Runner: ref.Name, Host: r.obj.Spec.Host,
 			Harness: t.obj.Status.Harness, Model: a.Model, Subscription: t.obj.Status.Subscription,
+			Kind: t.obj.Spec.Kind, Repo: t.obj.Spec.Repo, Branch: t.obj.Spec.Branch,
 		},
 		Status: v1alpha1.AgentSessionStatus{Phase: v1alpha1.SessionStarted, StartedAt: timePtr(now)},
 	}
@@ -424,7 +455,7 @@ func (c *Coordinator) ReportSession(ctx context.Context, ref RunnerRef, rep runn
 		if phase == v1alpha1.TaskCanceled && reason == "" {
 			reason = cancelReason(t.obj)
 		}
-		c.endSession(ctx, t, rep.Phase, reason, rep.Result, rep.Transcript, now)
+		c.endSession(ctx, t, rep.Phase, reason, rep.Result, rep.Transcript, true, now)
 		if err := c.end(ctx, t, now, phase, reason, rep.Result); err != nil {
 			return err
 		}
@@ -435,7 +466,7 @@ func (c *Coordinator) ReportSession(ctx context.Context, ref RunnerRef, rep runn
 		if reason == "" {
 			reason = "session failed"
 		}
-		c.endSession(ctx, t, v1alpha1.SessionFailed, reason, rep.Result, rep.Transcript, now)
+		c.endSession(ctx, t, v1alpha1.SessionFailed, reason, rep.Result, rep.Transcript, true, now)
 		started := t.obj.Status.StartedAt
 		fast := started != nil && now.Sub(started.Time) < c.cfg.Leases.PlacementFailure.Duration
 		switch {

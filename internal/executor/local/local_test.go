@@ -535,10 +535,15 @@ func TestPushStatus(t *testing.T) {
 func TestTranscriptRedaction(t *testing.T) {
 	var transcript bytes.Buffer
 	j := &journal{file: &transcript}
-	j.assistant(`{"summary":"token=private-value","questions":["Authorization: Bearer hidden-value"]}`)
-	for _, secret := range []string{"private-value", "hidden-value"} {
-		if strings.Contains(transcript.String(), secret) || strings.Contains(j.result.Summary+j.result.Questions[0], secret) {
-			t.Error("secret present in report or transcript")
+	j.assistant(`{"summary":"token=private-value","questions":["Authorization: Bearer hidden-value"],"head":"c1","verdict":"approved",` +
+		`"record":"password: record-value","proofs":[{"item":{"text":"secret=proof-value"},"answer":"agent"}]}`)
+	r := j.result
+	if r == nil || r.Head != "c1" || r.Verdict != "approved" || len(r.Proofs) != 1 || r.Proofs[0].Answer != "agent" {
+		t.Fatalf("result = %+v", r)
+	}
+	for _, secret := range []string{"private-value", "hidden-value", "record-value", "proof-value"} {
+		if strings.Contains(transcript.String(), secret) || strings.Contains(r.Summary+r.Questions[0]+r.Record+r.Proofs[0].Item.Text, secret) {
+			t.Errorf("secret %q present in report or transcript", secret)
 		}
 	}
 }

@@ -52,17 +52,21 @@ A piece of agent work a workflow offered. The workflow follows its status.
 | `status.phase` | `Queued`, `Offered`, `Started`, `Running`, then one outcome: `Succeeded`, `Failed`, `Lost` (the heartbeat lease expired) or `Canceled`. An ended task never changes again: retries are new tasks, which the workflow decides on. |
 | `status.reason` | While queued, why it waits, naming the gate with its numbers, such as `no free slot with docker`. Once failed, why. |
 | `status.runner`, `status.harness`, `status.subscription`, `status.provider` | Where it runs. |
-| `status.progress`, `status.result` | Turns, tool calls, pushes and tokens; then the session's summary, commits, findings and questions. |
+| `status.progress`, `status.result` | Turns, tool calls, pushes and tokens; then the session's summary, commits, findings and questions, and, as its task calls for them, the branch head it leaves, its verdict, a review record, the proof plan it confirmed and a bisect's culprit. |
 | `status.reservation` | Subscription headroom held for the session until a newer reading includes its use. |
 | `status.declines` | Each runner's latest refusal, with its reason. |
 
 ## AgentSession
 
-One session, wherever it runs: its task and subject, runner, host, harness,
-model and subscription, its start and end, its progress and result, and where
-its transcript lives. Its liveness always comes through its runner's
-heartbeats. A session that fails within seconds of its start counts as a
-placement failure: the task is placed again, and a new session is recorded.
+One session, wherever it runs: its task and subject, the task's kind,
+repository and branch, its runner, host, harness, model and subscription, its
+start and end, its progress and result, and where its transcript lives. Its
+liveness always comes through its runner's heartbeats. `status.verified` is
+set when its runner reported its end itself, over the runner API as that
+runner; a session that ended by its lease or by its runner's removal has no
+record of its own and stays unverified. A session that fails within seconds
+of its start counts as a placement failure: the task is placed again, and a
+new session is recorded.
 
 ## Subscription
 

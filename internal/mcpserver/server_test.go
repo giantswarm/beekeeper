@@ -187,7 +187,7 @@ func TestCatalogue(t *testing.T) {
 	f := newFixture(t)
 	var list mcp.ListToolsResult
 	f.result(t, f.principal, "tools/list", "{}", &list)
-	if len(list.Tools) != 8 {
+	if len(list.Tools) != 9 {
 		t.Fatalf("catalogue has %d tools", len(list.Tools))
 	}
 	for _, tc := range []struct {
@@ -196,7 +196,7 @@ func TestCatalogue(t *testing.T) {
 	}{
 		{coordinator.OpOfferTask, false, true}, {coordinator.OpCancelTask, false, true}, {coordinator.OpCapacity, true, false},
 		{coordinator.OpTask, true, false}, {coordinator.OpRegisterRunner, false, false}, {coordinator.OpDeregisterRunner, false, false},
-		{coordinator.OpListRunners, true, false}, {coordinator.OpContextBundle, true, true},
+		{coordinator.OpListRunners, true, false}, {coordinator.OpContextBundle, true, true}, {coordinator.OpListSessions, true, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			i := slices.IndexFunc(list.Tools, func(tool mcp.Tool) bool { return tool.Name == tc.name })
@@ -231,6 +231,7 @@ func TestToolCalls(t *testing.T) {
 			"runner":"","host":"","harness":"","provider":"","subscription":"","heartbeatAge":null,
 			"progress":{"turns":0,"toolCalls":0,"pushes":0,"tokens":0},"firstPush":null,"result":null,"placements":0,"verified":false
 		}`, handle)},
+		{"sessions", f.principal, coordinator.OpListSessions, `{"subject":"demo#1","repo":"demo/app","branch":"issue-1"}`, `{"count":0,"items":[]}`},
 		{"register", f.member, coordinator.OpRegisterRunner, registerArgs, `{"runner":"worker","created":true}`},
 		{"register again", f.member, coordinator.OpRegisterRunner, registerArgs, `{"runner":"worker","created":false}`},
 		{"list as member", f.member, coordinator.OpListRunners, listArgs, runnerList},
@@ -314,6 +315,7 @@ func TestAuthorizationRefusals(t *testing.T) {
 		{"member cancel", f.member, coordinator.OpCancelTask, handleArg, notPrincipal, string(auth.KindPrincipal)},
 		{"member capacity", f.member, coordinator.OpCapacity, probeArgs, notPrincipal, string(auth.KindPrincipal)},
 		{"member task", f.member, coordinator.OpTask, handleArg, notPrincipal, string(auth.KindPrincipal)},
+		{"member sessions", f.member, coordinator.OpListSessions, `{"subject":"demo#1"}`, notPrincipal, string(auth.KindPrincipal)},
 		{"malformed member offer", f.member, coordinator.OpOfferTask, "{}", notPrincipal, string(auth.KindPrincipal)},
 		{"principal register", f.principal, coordinator.OpRegisterRunner, registerArgs, "not_person", "person"},
 		{"outsider register", f.outsider, coordinator.OpRegisterRunner, registerArgs, notMember, "membership"},
@@ -378,6 +380,8 @@ func TestInvalidArguments(t *testing.T) {
 		{"bad handle", f.principal, coordinator.OpTask, `{"handle":3}`, "", "handle"},
 		{"empty handle", f.principal, coordinator.OpTask, `{"handle":""}`, "", "handle is required"},
 		{"missing cancel handle", f.principal, coordinator.OpCancelTask, "{}", "", "handle is required"},
+		{"missing subject", f.principal, coordinator.OpListSessions, "{}", "", "subject is required"},
+		{"bad subject", f.principal, coordinator.OpListSessions, `{"subject":1}`, "", argumentError},
 		{"bad reason", f.principal, coordinator.OpCancelTask, `{"reason":42}`, "", argumentError},
 		{"missing slots", f.member, coordinator.OpRegisterRunner, listArgs, "", "slots"},
 		{"bad runner", f.member, coordinator.OpDeregisterRunner, `{"runner":3}`, "", argumentError},

@@ -81,15 +81,26 @@ func (j *journal) assistant(text string) {
 	j.result = nil
 	var result api.Result
 	if json.Unmarshal([]byte(text), &result) == nil && strings.TrimSpace(result.Summary) != "" {
-		result.Summary = redact(result.Summary)
-		for _, list := range [][]string{result.Commits, result.Findings, result.Questions} {
-			for i := range list {
-				list[i] = redact(list[i])
-			}
-		}
+		redactResult(&result)
 		j.result = &result
 	}
 	j.record("assistant", redact(text))
+}
+
+// redactResult redacts every text of a result the agent wrote.
+func redactResult(r *api.Result) {
+	for _, field := range []*string{&r.Summary, &r.Head, &r.Verdict, &r.Record, &r.Culprit} {
+		*field = redact(*field)
+	}
+	for _, list := range [][]string{r.Commits, r.Findings, r.Questions} {
+		for i := range list {
+			list[i] = redact(list[i])
+		}
+	}
+	for i := range r.Proofs {
+		p := &r.Proofs[i]
+		p.Item.Text, p.Item.Proof, p.Answer = redact(p.Item.Text), redact(p.Item.Proof), redact(p.Answer)
+	}
 }
 
 type usage struct {
