@@ -14,6 +14,7 @@ import (
 	"os"
 	"sync"
 	"syscall"
+	"time"
 
 	pb "github.com/a2aproject/a2a-go/v2/a2apb/v1"
 	"google.golang.org/grpc/codes"
@@ -278,27 +279,57 @@ func (e *Executor) watch(ctx context.Context, s *live, r record, first observati
 		Transcript: api.Transcript{Location: "kagent://" + r.Turn.Tenant + "/sessions/" + url.PathEscape(r.Turn.Session)}}
 	report(base)
 	o, err := e.follow(ctx, *r.Turn, first)
+	if err != nil && ctx.Err() == nil {
+		// The turn may still run. The session ends only once it has stopped,
+		// or the task would end, and could be placed again, while it works.
+		o, err = e.stopLost(ctx, *r.Turn, err)
+	}
 	if stopped, ok := errors.AsType[*observedStop](context.Cause(ctx)); ok {
 		o, err = stopped.outcome, nil
 	} else if ctx.Err() != nil {
 		e.forget(r.Task, s)
-		return
-	}
-	if err != nil {
-		r.ReplayBlocked = true
-		err = errors.Join(err, e.save(r))
-		e.forget(r.Task, s)
-		base.Phase, base.Reason = api.SessionFailed, "follow A2A turn: "+err.Error()
-		report(base)
-		return // The remote turn may still be live. Keep its identity for recovery.
+		return // The record stays, so a restart resumes the turn.
 	}
 	r.Ended = true
 	if err := e.save(r); err != nil {
 		slog.Error("record settled platform turn", "task", r.Task, "error", err)
 	}
 	e.forget(r.Task, s)
-	report(o.outcome(base))
+	if err != nil {
+		base.Phase, base.Reason = api.SessionFailed, err.Error()
+		report(base)
+	} else {
+		report(o.outcome(base))
+	}
 	e.retire(r) // A new placement can start from inside the reporting callback.
+}
+
+// stopLost stops a turn the session lost sight of: following it failed in a
+// way a retry would not fix, while the turn may still run. It cancels the turn
+// until kagent reports it settled or no longer knows it, retrying with backoff
+// until then or until ctx ends. A turn that settled on its own answers with
+// its outcome; one that was canceled or is gone fails with the lost error.
+func (e *Executor) stopLost(ctx context.Context, ref turnRef, lost error) (observation, error) {
+	lost = fmt.Errorf("follow A2A turn: %w", lost)
+	for delay := time.Second; ; delay = min(2*delay, 30*time.Second) {
+		o, err := e.cancelTurn(ctx, ref)
+		switch {
+		case status.Code(err) == codes.NotFound:
+			return observation{}, fmt.Errorf("%w; kagent no longer knows the turn", lost)
+		case err == nil && o.phase() == api.SessionCanceled:
+			return observation{}, fmt.Errorf("%w; the turn was canceled", lost)
+		case err == nil && o.phase() != "":
+			return o, nil
+		case err != nil:
+			slog.Warn("canceling a platform turn the session lost", "tenant", ref.Tenant,
+				"session", ref.Session, "turn", ref.ID, "lost", lost, "error", err)
+		}
+		select {
+		case <-ctx.Done():
+			return observation{}, ctx.Err()
+		case <-time.After(delay):
+		}
+	}
 }
 
 type observedStop struct{ outcome observation }

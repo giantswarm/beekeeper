@@ -15,7 +15,9 @@ import (
 type Executor interface {
 	// Start starts a session for the offer and returns once the session runs
 	// or fails to start. The session reports progress and its outcome through
-	// report until it ends; report is safe to call from any goroutine.
+	// report until it ends; report is safe to call from any goroutine. A
+	// terminal report means the session no longer runs: one that lost sight
+	// of its work stops it before it reports.
 	Start(ctx context.Context, offer runnerapi.Offer, report func(runnerapi.SessionReport)) error
 	// Cancel stops the task's session. The session's final report is
 	// Canceled once the executor observed it stopped.

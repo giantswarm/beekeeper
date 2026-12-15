@@ -325,6 +325,11 @@ longer places on it and removes the task's record once the turn has ended or
 kagent no longer knows it. A start whose reply was lost names no turn to
 cancel; its record is kept only to replay the start for a new offer of the
 same task.
+A platform session that can no longer follow its turn, for example because
+the A2A edge refuses the subscription, cancels the turn before it reports
+`Failed`. It stays `Running`, retrying the cancel with backoff, until kagent
+reports the turn settled or no longer knows it, so a task never ends while
+its turn still runs. A turn that finished meanwhile reports its own outcome.
 Local and fake sessions end with the runner process. Their tasks become
 `Lost` when the lease expires, or `Canceled` if cancellation was requested.
 
