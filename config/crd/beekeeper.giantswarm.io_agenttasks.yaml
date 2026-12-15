@@ -315,20 +315,70 @@ spec:
                     items:
                       type: string
                     type: array
+                  culprit:
+                    description: |-
+                      Culprit is the SHA of the commit a bisect found to have broken the
+                      branch.
+                    type: string
                   findings:
                     description: Findings are problems the agent found outside its
                       task.
                     items:
                       type: string
                     type: array
+                  head:
+                    description: |-
+                      Head is the SHA of the branch's head the session leaves: its last
+                      push, or, if it pushed nothing, the head it reviewed or tested.
+                    type: string
+                  proofs:
+                    description: |-
+                      Proofs are the proof plan as the session confirmed it: one proof per
+                      acceptance criterion.
+                    items:
+                      description: Proof is how one acceptance criterion is to be
+                        proven.
+                      properties:
+                        answer:
+                          description: Answer is the proof, such as ci, tester, alert-window
+                            or agent.
+                          type: string
+                        item:
+                          description: Item is the acceptance criterion.
+                          properties:
+                            proof:
+                              description: Proof is the proof the spec names for it,
+                                if any.
+                              type: string
+                            text:
+                              description: Text is the criterion as the spec writes
+                                it.
+                              type: string
+                          required:
+                          - text
+                          type: object
+                      required:
+                      - answer
+                      - item
+                      type: object
+                    type: array
                   questions:
                     description: Questions are what the agent needs a person to answer.
                     items:
                       type: string
                     type: array
+                  record:
+                    description: Record is the review record, in Markdown, for the
+                      pull request.
+                    type: string
                   summary:
                     description: Summary says in a few sentences what the session
                       did.
+                    type: string
+                  verdict:
+                    description: |-
+                      Verdict is the session's verdict on its task, such as approved or
+                      changed for a test, or proven for a proof.
                     type: string
                 type: object
               runner:

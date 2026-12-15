@@ -198,3 +198,44 @@ func TestOfferContextBundle(t *testing.T) {
 		})
 	}
 }
+
+// A review record that doesn't fit leaves the bundle before the newest
+// session's summary is shortened: the record is on the pull request.
+func TestContextBundleDropsAnOversizeRecordFirst(t *testing.T) {
+	for _, tc := range []struct {
+		name, record string
+		truncated    bool
+	}{
+		{"record fits", reviewRecord, false},
+		{"record too large", strings.Repeat("r", 17000), true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newEnvWithConfig(t, bundleConfig)
+			saveEarlierTask(t, e, bundleNS, "review", bundleIssue, time.Minute, shortSummary, smallFinding)
+			var task v1alpha1.AgentTask
+			e.stored(bundleNS, "review", &task)
+			task.Status.Result.Record, task.Status.Result.Verdict = tc.record, approved
+			if err := e.client.Status().Update(e.ctx, &task); err != nil {
+				t.Fatal(err)
+			}
+			e.restart()
+			var b struct {
+				Truncated       bool
+				EarlierSessions []struct{ Result coordinator.ResultView }
+			}
+			if err := json.Unmarshal(preview(t, e, bundleIssue).Contents, &b); err != nil {
+				t.Fatal(err)
+			}
+			want := tc.record
+			if tc.truncated {
+				want = ""
+			}
+			if b.Truncated != tc.truncated || len(b.EarlierSessions) != 1 {
+				t.Fatalf("truncated %t, %d sessions", b.Truncated, len(b.EarlierSessions))
+			}
+			if r := b.EarlierSessions[0].Result; r.Summary != shortSummary || r.Record != want || r.Verdict != approved {
+				t.Fatalf("result = %+v", r)
+			}
+		})
+	}
+}

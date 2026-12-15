@@ -60,6 +60,9 @@ spec:
             description: 'AgentSessionSpec is what a session is: one record wherever
               it runs.'
             properties:
+              branch:
+                description: Branch is the branch the session works on.
+                type: string
               harness:
                 description: Harness is the agent CLI the session runs in.
                 type: string
@@ -68,8 +71,14 @@ spec:
                   pushes.
                 minLength: 1
                 type: string
+              kind:
+                description: Kind is the task's kind, such as implement or review.
+                type: string
               model:
                 description: Model is the model the harness uses.
+                type: string
+              repo:
+                description: Repo is the repository the session works in, as owner/name.
                 type: string
               runner:
                 description: Runner is the runner the session runs on.
@@ -150,20 +159,70 @@ spec:
                     items:
                       type: string
                     type: array
+                  culprit:
+                    description: |-
+                      Culprit is the SHA of the commit a bisect found to have broken the
+                      branch.
+                    type: string
                   findings:
                     description: Findings are problems the agent found outside its
                       task.
                     items:
                       type: string
                     type: array
+                  head:
+                    description: |-
+                      Head is the SHA of the branch's head the session leaves: its last
+                      push, or, if it pushed nothing, the head it reviewed or tested.
+                    type: string
+                  proofs:
+                    description: |-
+                      Proofs are the proof plan as the session confirmed it: one proof per
+                      acceptance criterion.
+                    items:
+                      description: Proof is how one acceptance criterion is to be
+                        proven.
+                      properties:
+                        answer:
+                          description: Answer is the proof, such as ci, tester, alert-window
+                            or agent.
+                          type: string
+                        item:
+                          description: Item is the acceptance criterion.
+                          properties:
+                            proof:
+                              description: Proof is the proof the spec names for it,
+                                if any.
+                              type: string
+                            text:
+                              description: Text is the criterion as the spec writes
+                                it.
+                              type: string
+                          required:
+                          - text
+                          type: object
+                      required:
+                      - answer
+                      - item
+                      type: object
+                    type: array
                   questions:
                     description: Questions are what the agent needs a person to answer.
                     items:
                       type: string
                     type: array
+                  record:
+                    description: Record is the review record, in Markdown, for the
+                      pull request.
+                    type: string
                   summary:
                     description: Summary says in a few sentences what the session
                       did.
+                    type: string
+                  verdict:
+                    description: |-
+                      Verdict is the session's verdict on its task, such as approved or
+                      changed for a test, or proven for a proof.
                     type: string
                 type: object
               startedAt:
@@ -179,6 +238,15 @@ spec:
                       local session, the platform's session for a platform one.
                     type: string
                 type: object
+              verified:
+                description: |-
+                  Verified is set when Beekeeper holds the session's own record of its
+                  end: the runner it was placed on reported its outcome, progress and
+                  result over the runner API, authenticated as that runner. A session
+                  that ended by its lease or by its runner's removal has no such record.
+                  Signed session records will make this the record's signature, checked
+                  against the runner's key.
+                type: boolean
             type: object
         type: object
     served: true

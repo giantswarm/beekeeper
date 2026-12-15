@@ -64,7 +64,7 @@ func (e *Executor) message(ctx context.Context, offer runnerapi.Offer) (string, 
 	if err != nil {
 		return "", err
 	}
-	message := "Perform the offered task. End your reply with one JSON object, bare or in a code fence, containing summary (a nonempty string), commits, findings and questions (arrays of strings).\n" + string(data)
+	message := "Perform the offered task. End your reply with one JSON object, bare or in a code fence, " + executor.ResultFields + "\n" + string(data)
 	if utf8.RuneCountInString(message) > 32000 {
 		return "", errors.New("offered task exceeds the start_session message limit")
 	}

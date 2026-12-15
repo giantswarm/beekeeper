@@ -64,6 +64,15 @@ type AgentSessionSpec struct {
 	// Subscription is the subscription the session runs on.
 	// +optional
 	Subscription string `json:"subscription,omitempty"`
+	// Kind is the task's kind, such as implement or review.
+	// +optional
+	Kind string `json:"kind,omitempty"`
+	// Repo is the repository the session works in, as owner/name.
+	// +optional
+	Repo string `json:"repo,omitempty"`
+	// Branch is the branch the session works on.
+	// +optional
+	Branch string `json:"branch,omitempty"`
 }
 
 // AgentSessionStatus is how a session went.
@@ -89,6 +98,14 @@ type AgentSessionStatus struct {
 	// Transcript says where the session's turns are kept.
 	// +optional
 	Transcript Transcript `json:"transcript,omitempty"`
+	// Verified is set when Beekeeper holds the session's own record of its
+	// end: the runner it was placed on reported its outcome, progress and
+	// result over the runner API, authenticated as that runner. A session
+	// that ended by its lease or by its runner's removal has no such record.
+	// Signed session records will make this the record's signature, checked
+	// against the runner's key.
+	// +optional
+	Verified bool `json:"verified,omitempty"`
 }
 
 // AgentSession is one agent session, local or in the platform. Its liveness

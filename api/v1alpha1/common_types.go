@@ -79,7 +79,9 @@ type Progress struct {
 	UpdatedAt *metav1.Time `json:"updatedAt,omitempty"`
 }
 
-// Result is the structured result a session ends with.
+// Result is the structured result a session ends with. Every field but the
+// summary is the task kind's to fill: a review returns its record and
+// proofs, a test its verdict, a bisect its culprit.
 type Result struct {
 	// Summary says in a few sentences what the session did.
 	// +optional
@@ -93,6 +95,42 @@ type Result struct {
 	// Questions are what the agent needs a person to answer.
 	// +optional
 	Questions []string `json:"questions,omitempty"`
+	// Head is the SHA of the branch's head the session leaves: its last
+	// push, or, if it pushed nothing, the head it reviewed or tested.
+	// +optional
+	Head string `json:"head,omitempty"`
+	// Verdict is the session's verdict on its task, such as approved or
+	// changed for a test, or proven for a proof.
+	// +optional
+	Verdict string `json:"verdict,omitempty"`
+	// Record is the review record, in Markdown, for the pull request.
+	// +optional
+	Record string `json:"record,omitempty"`
+	// Proofs are the proof plan as the session confirmed it: one proof per
+	// acceptance criterion.
+	// +optional
+	Proofs []Proof `json:"proofs,omitempty"`
+	// Culprit is the SHA of the commit a bisect found to have broken the
+	// branch.
+	// +optional
+	Culprit string `json:"culprit,omitempty"`
+}
+
+// Proof is how one acceptance criterion is to be proven.
+type Proof struct {
+	// Item is the acceptance criterion.
+	Item Criterion `json:"item"`
+	// Answer is the proof, such as ci, tester, alert-window or agent.
+	Answer string `json:"answer"`
+}
+
+// Criterion is one acceptance criterion of a subject's spec.
+type Criterion struct {
+	// Text is the criterion as the spec writes it.
+	Text string `json:"text"`
+	// Proof is the proof the spec names for it, if any.
+	// +optional
+	Proof string `json:"proof,omitempty"`
 }
 
 // Pressure is the load on a runner's machine, as the runner reports it

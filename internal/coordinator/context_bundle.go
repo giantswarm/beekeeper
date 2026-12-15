@@ -103,9 +103,11 @@ func (b bundleContents) encode() (json.RawMessage, error) {
 		if n == 0 {
 			return nil, fmt.Errorf("%w: bundle metadata exceeds %d bytes", ErrInvalid, maxBundleBytes)
 		}
-		if result := b.EarlierSessions[0].Result; n == 1 && result != nil && result.Summary != "" {
+		if result := b.EarlierSessions[0].Result; n == 1 && result != nil && (result.Summary != "" || result.Record != "") {
+			// The review record is on the pull request; the summary says
+			// what the session did, so it is kept as far as it fits.
 			summary := result.Summary
-			result.Summary = ""
+			result.Summary, result.Record = "", ""
 			base, err := json.Marshal(b)
 			if err != nil {
 				return nil, err

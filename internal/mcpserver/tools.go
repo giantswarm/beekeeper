@@ -140,6 +140,14 @@ func (a call) task(ctx context.Context, req mcp.CallToolRequest) (any, error) {
 	return a.c.Task(ctx, a.caller, handle)
 }
 
+func (a call) sessions(ctx context.Context, req mcp.CallToolRequest) (any, error) {
+	var args coordinator.SessionFilter
+	if err := bind(req, &args); err != nil {
+		return nil, err
+	}
+	return a.c.ListSessions(ctx, a.caller, args)
+}
+
 func (a call) capacity(ctx context.Context, req mcp.CallToolRequest) (any, error) {
 	var args struct {
 		Kind   string             `json:"kind"`

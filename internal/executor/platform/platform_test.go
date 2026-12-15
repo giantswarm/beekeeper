@@ -359,6 +359,10 @@ func TestReplyResult(t *testing.T) {
 		{"no JSON", "  Changes are ready.\n", api.Result{Summary: "  Changes are ready.\n"}},
 		{"malformed JSON", "Result: {\"summary\":}", api.Result{Summary: "Result: {\"summary\":}"}},
 		{"nested object", `{"extra":{"summary":"nested"}}`, api.Result{Summary: `{"extra":{"summary":"nested"}}`}},
+		{"gate fields", `Reviewed. {"summary":"reviewed","head":"c1","verdict":"approved","record":"## Review","culprit":"b0",` +
+			`"proofs":[{"item":{"text":"quiet alerts","proof":"alert-window"},"answer":"agent"}]}`,
+			api.Result{Summary: "reviewed", Head: "c1", Verdict: "approved", Record: "## Review", Culprit: "b0",
+				Proofs: []api.Proof{{Item: api.Criterion{Text: "quiet alerts", Proof: "alert-window"}, Answer: "agent"}}}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			got := (observation{state: complete, text: tc.reply}).outcome(runnerapi.SessionReport{})
