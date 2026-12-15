@@ -50,6 +50,9 @@ func gitLogin(ctx context.Context, repo string) (string, string, error) {
 type sessionProxy struct {
 	profile Profile
 	repo    string
+	// branch is the offered branch, the only ref a push may update. Without
+	// one, every push is refused.
+	branch string
 	// access refuses every git request under none and receive-pack under read.
 	access executor.GitAccess
 	// Production uses the host's git credential helper and GitHub's HTTPS endpoint.
@@ -85,6 +88,22 @@ func (p sessionProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if service == receivePack && !p.access.CanPush() {
 			http.Error(w, "push refused: this runner's git access is "+string(p.access), http.StatusForbidden)
 			return
+		}
+		if path == gitPath+"/"+receivePack {
+			// Only the offered branch may change: the host's login could
+			// push to any ref, delete branches and create tags.
+			read, updates, err := readUpdates(r.Body)
+			if err != nil {
+				http.Error(w, "push refused: "+err.Error(), http.StatusBadRequest)
+				return
+			}
+			if p.refuseUpdates(w, r, updates) {
+				return
+			}
+			r.Body = struct {
+				io.Reader
+				io.Closer
+			}{io.MultiReader(bytes.NewReader(read), r.Body), r.Body}
 		}
 		target = "https://github.com" + strings.TrimPrefix(path, "/git")
 		transport = p.gitTransport

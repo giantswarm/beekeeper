@@ -242,7 +242,8 @@ git:
 - `none`: sessions get no git at all: no checkout, fetch, push or git
   credential.
 - `read`: sessions fetch with the host's git login and cannot push.
-- `write`: sessions fetch and push with the host's git login.
+- `write`: sessions fetch and push with the host's git login, to their
+  offered branch only.
 
 The local executor enforces the level in its host proxy. See
 [what a session can access](local-executor.md#what-a-session-can-access).
