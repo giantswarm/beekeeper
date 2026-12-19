@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"math"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -221,6 +222,55 @@ func TestContainerArgsGitAccess(t *testing.T) {
 		}
 		if tc.repo == "" && slices.ContainsFunc(args, func(a string) bool { return strings.Contains(a, testRepo) }) {
 			t.Fatalf("access %q: repository in container arguments", tc.access)
+		}
+	}
+}
+
+// A profile's limits reach Docker as --cpus, --memory and an equal
+// --memory-swap; a profile without them leaves the container uncapped.
+func TestContainerArgsLimits(t *testing.T) {
+	o := runnerapi.Offer{Task: "limits"}
+	p := profile("https://model.example.org")
+	p.Image = platformImages[codex]
+	limited := func(args []string) bool {
+		return slices.ContainsFunc(args, func(a string) bool {
+			return strings.HasPrefix(a, "--cpus") || strings.HasPrefix(a, "--memory")
+		})
+	}
+	if args := containerArgs(p, o, executor.GitNone, "/run/prompt", "/run/session.sock", "", ""); limited(args) {
+		t.Fatalf("unlimited profile: %q", args)
+	}
+	p.CPUs, p.Memory = 1.5, "4g"
+	args := containerArgs(p, o, executor.GitNone, "/run/prompt", "/run/session.sock", "", "")
+	image := slices.Index(args, p.Image)
+	for _, want := range []string{"--cpus=1.5", "--memory=4g", "--memory-swap=4g"} {
+		if i := slices.Index(args, want); i < 0 || i > image {
+			t.Fatalf("%s not a Docker option before the image: %q", want, args)
+		}
+	}
+}
+
+func TestProfileLimitsValidate(t *testing.T) {
+	for _, tc := range []struct {
+		cpus   float64
+		memory string
+		valid  bool
+	}{
+		{0, "", true},
+		{2, "4g", true},
+		{0.5, "512m", true},
+		{-1, "", false},
+		{math.Inf(1), "", false},
+		{0, "0", false},
+		{0, "4G", true},
+		{0, "4gb", false},
+		{0, "--privileged", false},
+	} {
+		p := profile("https://model.example.org")
+		p.Image = platformImages[codex]
+		p.CPUs, p.Memory = tc.cpus, tc.memory
+		if (p.validate() == nil) != tc.valid {
+			t.Errorf("cpus %v memory %q: valid %v", tc.cpus, tc.memory, !tc.valid)
 		}
 	}
 }
