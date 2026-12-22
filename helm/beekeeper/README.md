@@ -9,7 +9,7 @@ For the installation prerequisites, example values and upgrade procedure, see
 
 ## Maintainers
 
-| Name | Email | Url |
+| Name | Email | URL |
 | ---- | ------ | --- |
 | Giant Swarm | <team-bumblebee@giantswarm.io> |  |
 
