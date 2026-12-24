@@ -24,6 +24,11 @@ type Profile struct {
 	// Image and Toolchains override the local platform pins when an installation upgrades.
 	Image      string
 	Toolchains map[string]string
+	// Credential is the host command that prints the subscription's login,
+	// such as a lookup in the host's secret store. The runner sends model
+	// requests with it; the session never sees it. Empty leaves
+	// authentication to Transport or to the origin.
+	Credential []string
 }
 
 const (
@@ -63,6 +68,9 @@ func (p Profile) validate() error {
 		if !toolName.MatchString(name) || !pin.MatchString(image) {
 			return fmt.Errorf("invalid toolchain name or image digest for %q", name)
 		}
+	}
+	if len(p.Credential) > 0 && (p.Credential[0] == "" || p.Transport != nil) {
+		return fmt.Errorf("profile credential needs a command and no other transport")
 	}
 	return nil
 }
