@@ -12,10 +12,12 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"maps"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strconv"
 	"time"
 
@@ -59,6 +61,14 @@ type Config struct {
 	File string `json:"file,omitempty"`
 	// CAFile is a CA bundle trusted for the issuer besides the system's.
 	CAFile string `json:"caFile,omitempty"`
+	// Audiences are further tokens of the same login, by name, for services
+	// the runner calls besides Beekeeper, each with the complete scopes its
+	// refresh asks for, such as Dex's audience:server:client_id:<audience>.
+	// The login asks for Scopes and every audience's scopes together. Each
+	// refresh then asks for one set, so the issuer issues each token for its
+	// own audiences alone: Beekeeper's token reaches no other service, and
+	// another service's token never reaches Beekeeper.
+	Audiences map[string][]string `json:"audiences,omitempty"`
 }
 
 // Validate checks the configuration without reading any file.
@@ -82,7 +92,43 @@ func (c Config) Validate() error {
 	if c.File == "" {
 		return errors.New("login.file is required")
 	}
+	for name, scopes := range c.Audiences {
+		if name == "" || !slices.Contains(scopes, oidc.ScopeOpenID) {
+			return fmt.Errorf("login.audiences: %q needs a name and the %s scope", name, oidc.ScopeOpenID)
+		}
+	}
 	return nil
+}
+
+// scopes are the scopes a token asks for: Beekeeper's for "", else the
+// named audience's.
+func (c Config) scopes(name string) ([]string, error) {
+	if name == "" {
+		if len(c.Scopes) == 0 {
+			return DefaultScopes, nil
+		}
+		return c.Scopes, nil
+	}
+	scopes, ok := c.Audiences[name]
+	if !ok {
+		return nil, fmt.Errorf("login.audiences has no %q", name)
+	}
+	return scopes, nil
+}
+
+// loginScopes are the scopes a login asks for: Beekeeper's and every
+// audience's.
+func (c Config) loginScopes() []string {
+	scopes, _ := c.scopes("")
+	scopes = slices.Clone(scopes)
+	for _, name := range slices.Sorted(maps.Keys(c.Audiences)) {
+		for _, scope := range c.Audiences[name] {
+			if !slices.Contains(scopes, scope) {
+				scopes = append(scopes, scope)
+			}
+		}
+	}
+	return scopes
 }
 
 func loopback(host string) bool {
@@ -104,11 +150,7 @@ func redirect(raw string) (*url.URL, error) {
 func (c Config) oauth2(endpoint oauth2.Endpoint) *oauth2.Config {
 	// A public client sends its ID in the body, and no secret.
 	endpoint.AuthStyle = oauth2.AuthStyleInParams
-	scopes := c.Scopes
-	if len(scopes) == 0 {
-		scopes = DefaultScopes
-	}
-	return &oauth2.Config{ClientID: c.ClientID, Endpoint: endpoint, Scopes: scopes}
+	return &oauth2.Config{ClientID: c.ClientID, Endpoint: endpoint, Scopes: c.loginScopes()}
 }
 
 // httpClient reaches the issuer, trusting CAFile besides the system's CAs.
@@ -167,9 +209,9 @@ func Login(ctx context.Context, cfg Config, o Options) error {
 	}
 	oc := cfg.oauth2(provider.Endpoint())
 	oc.RedirectURL = redirectURL.String()
-	state, verifier := rand.Text(), oauth2.GenerateVerifier()
+	oauthState, verifier := rand.Text(), oauth2.GenerateVerifier()
 	callbacks := make(chan callback, 1)
-	srv := &http.Server{Handler: callbackHandler(redirectURL.Path, state, callbacks), ReadHeaderTimeout: 10 * time.Second}
+	srv := &http.Server{Handler: callbackHandler(redirectURL.Path, oauthState, callbacks), ReadHeaderTimeout: 10 * time.Second}
 	for _, l := range listeners {
 		go func() { _ = srv.Serve(l) }()
 	}
@@ -179,7 +221,7 @@ func Login(ctx context.Context, cfg Config, o Options) error {
 		_ = srv.Shutdown(ctx)
 	}()
 
-	authURL := oc.AuthCodeURL(state, oauth2.S256ChallengeOption(verifier))
+	authURL := oc.AuthCodeURL(oauthState, oauth2.S256ChallengeOption(verifier))
 	_, _ = fmt.Fprintf(o.Out, "Log in at %s\n", authURL)
 	if o.Open != nil {
 		_ = o.Open(authURL)
@@ -200,7 +242,7 @@ func Login(ctx context.Context, cfg Config, o Options) error {
 	if err != nil {
 		return fmt.Errorf("exchange the code: %w", err)
 	}
-	s, err := cfg.state(token, "")
+	s, err := cfg.state(state{}, token, "")
 	if err != nil {
 		return err
 	}
@@ -209,16 +251,21 @@ func Login(ctx context.Context, cfg Config, o Options) error {
 	// and only then on the host's session that all their clients share. An
 	// upstream identity provider that rotates refresh tokens, such as
 	// Zitadel, refuses the login's copy once another client of the host
-	// refreshed first, and the login could never be refreshed again.
-	refreshed, err := oc.TokenSource(ctx, &oauth2.Token{RefreshToken: s.RefreshToken}).Token()
+	// refreshed first, and the login could never be refreshed again. With
+	// audiences, the refresh also narrows the kept token to Beekeeper's.
+	refreshed, err := cfg.refresh(ctx, client, provider.Endpoint(), s.RefreshToken, "")
 	if err != nil {
-		// Keep the login: a later refresh may pass.
+		// Keep the login: a later refresh may pass. With audiences, its token
+		// names them all, so Beekeeper must not get it.
+		if len(cfg.Audiences) > 0 {
+			s.Expiry = time.Time{}
+		}
 		if err := s.write(cfg.File); err != nil {
 			return err
 		}
 		return fmt.Errorf("%w: refresh the new login: %w", ErrRefreshFailed, err)
 	}
-	if s, err = cfg.state(refreshed, s.RefreshToken); err != nil {
+	if s, err = cfg.state(s, refreshed, ""); err != nil {
 		return err
 	}
 	return s.write(cfg.File)
