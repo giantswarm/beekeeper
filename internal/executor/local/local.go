@@ -97,6 +97,9 @@ func New(config Config) (*Executor, error) {
 		if err := p.validate(); err != nil {
 			return nil, err
 		}
+		if len(p.Credential) > 0 {
+			p.Transport = newCredentialTransport(p.Provider, p.Credential)
+		}
 		key := [3]string{p.Harness, p.Subscription, p.Provider}
 		if _, exists := e.profiles[key]; exists {
 			return nil, fmt.Errorf("duplicate profile %q", key)

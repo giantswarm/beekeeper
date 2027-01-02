@@ -27,6 +27,7 @@ executorConfig:
   directory: %q
   profiles:
     - {harness: codex, subscription: work, provider: openai, model: example, origin: "http://127.0.0.1:8080"}
+    - {harness: claude, subscription: work, provider: anthropic, model: example, origin: "https://api.example.org", credential: [secret-tool, lookup, beekeeper, work]}
 `, filepath.Join(dir, "sessions"))
 	if err := os.WriteFile(path, []byte(config), 0600); err != nil {
 		t.Fatal(err)

@@ -29,7 +29,21 @@ contextFiles:
 The optional `contextFiles` map binds host references to JSON files. A `bk1.`
 bundle arrives in the offer. Relative paths are resolved from the runner configuration.
 
-A profile selects the exact `(harness, subscription, provider)` advertised by the runner. Supply its model ID and model API origin. An authenticated gateway on the host's loopback address can back the origin. A profile can also supply an authenticating HTTP transport for a remote HTTPS endpoint. Codex speaks the Responses API. Claude Code and OMP speak the Messages API.
+A profile selects the exact `(harness, subscription, provider)` advertised by the runner. Supply its model ID and model API origin. An authenticated gateway on the host's loopback address can back the origin, or the profile names a `credential` for the provider's own HTTPS endpoint (below). Codex speaks the Responses API. Claude Code and OMP speak the Messages API.
+
+A profile's `credential` is a host command, without a shell, that prints the subscription's login, for example a lookup in the host's secret store. The runner runs it outside any checkout and sends each model request with the login; the session never sees it. An Anthropic subscription's OAuth token (`sk-ant-oat…`, such as one from `claude setup-token`) goes as a bearer token with the `oauth-2025-04-20` beta flag, an Anthropic API key as `x-api-key`, and any other provider's login as a bearer token. The runner keeps a login for five minutes and reads it again once the provider refuses it, so a rotated login needs no restart.
+
+```yaml
+executorConfig:
+  directory: /var/lib/beekeeper/sessions
+  profiles:
+    - harness: claude
+      subscription: claude-work
+      provider: anthropic
+      model: claude-opus-5-5
+      origin: https://api.anthropic.com
+      credential: [secret-tool, lookup, beekeeper, claude-work]
+```
 
 The defaults in [docker.go](../internal/executor/local/docker.go) pin Claude, Codex and OMP to the platform harnesses from release 1.33.2 and the network toolchain to 0.1.0. Pre-pull the configured references with `docker pull <image>@sha256:<digest>`. To track an installation's versions, set the profile's image and named toolchain references to the digests from that installation. Docker mounts each toolchain read-only at `/opt/kagent/tools/<name>` and appends its `bin` directory to PATH. Agy needs a platform image before it can be advertised here.
 
@@ -39,7 +53,7 @@ The platform publishes the harness references and toolchain layout in [agent-too
 
 Each container runs as UID 65532 with an empty home, a temporary writable workspace, a read-only root filesystem and no external network interface. Its input is a read-only task file. Its only connection to the host is a session-specific Unix socket. A loopback relay from the network toolchain makes that socket reachable by ordinary git and model clients.
 
-The host proxy forwards model requests to the selected subscription. What it serves for git depends on the runner's [git access](runner.md#git-access):
+The host proxy forwards model requests to the selected subscription, with the profile's credential when it names one. What it serves for git depends on the runner's [git access](runner.md#git-access):
 
 | `git.access` | Checkout | Discovery and fetch (`git-upload-pack`) | Push (`git-receive-pack`) |
 |---|---|---|---|
