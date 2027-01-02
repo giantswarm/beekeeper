@@ -22,6 +22,8 @@ executorConfig:
       provider: openai
       model: gpt-5
       origin: http://127.0.0.1:8080
+      cpus: 2
+      memory: 4g
 contextFiles:
   implementation-brief: bundles/implementation.json
 ```
@@ -30,6 +32,8 @@ The optional `contextFiles` map binds host references to JSON files. A `bk1.`
 bundle arrives in the offer. Relative paths are resolved from the runner configuration.
 
 A profile selects the exact `(harness, subscription, provider)` advertised by the runner. Supply its model ID and model API origin. An authenticated gateway on the host's loopback address can back the origin. A profile can also supply an authenticating HTTP transport for a remote HTTPS endpoint. Codex speaks the Responses API. Claude Code and OMP speak the Messages API.
+
+A profile's optional `cpus` and `memory` cap each of its session containers, as Docker's `--cpus` and `--memory` (for example `2` and `4g`). Memory caps swap as well, so a session cannot swap past it. Without them a session may use the whole host, which matters on a host that also serves people.
 
 The defaults in [docker.go](../internal/executor/local/docker.go) pin Claude, Codex and OMP to the platform harnesses from release 1.33.2 and the network toolchain to 0.1.0. Pre-pull the configured references with `docker pull <image>@sha256:<digest>`. To track an installation's versions, set the profile's image and named toolchain references to the digests from that installation. Docker mounts each toolchain read-only at `/opt/kagent/tools/<name>` and appends its `bin` directory to PATH. Agy needs a platform image before it can be advertised here.
 

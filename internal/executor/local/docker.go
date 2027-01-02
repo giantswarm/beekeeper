@@ -4,10 +4,12 @@ package local
 import (
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/url"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 
 	"github.com/giantswarm/beekeeper/internal/executor"
@@ -24,6 +26,11 @@ type Profile struct {
 	// Image and Toolchains override the local platform pins when an installation upgrades.
 	Image      string
 	Toolchains map[string]string
+	// CPUs and Memory cap each session container, as Docker's --cpus and
+	// --memory. Memory also caps swap, so a session cannot swap past it.
+	// Zero or empty leaves the resource uncapped.
+	CPUs   float64
+	Memory string
 }
 
 const (
@@ -43,6 +50,7 @@ var (
 	pin      = regexp.MustCompile(`^[a-z0-9][a-zA-Z0-9.:/_-]*@sha256:[0-9a-f]{64}$`)
 	toolName = regexp.MustCompile(`^[a-z][a-z0-9-]*$`)
 	repoName = regexp.MustCompile(`^[A-Za-z0-9-]+/[A-Za-z0-9_.-]+$`)
+	memory   = regexp.MustCompile(`^[1-9][0-9]*[bkmgBKMG]?$`)
 )
 
 func (p Profile) validate() error {
@@ -63,6 +71,12 @@ func (p Profile) validate() error {
 		if !toolName.MatchString(name) || !pin.MatchString(image) {
 			return fmt.Errorf("invalid toolchain name or image digest for %q", name)
 		}
+	}
+	if p.CPUs < 0 || math.IsNaN(p.CPUs) || math.IsInf(p.CPUs, 0) {
+		return fmt.Errorf("profile cpus %v is not a positive number", p.CPUs)
+	}
+	if p.Memory != "" && !memory.MatchString(p.Memory) {
+		return fmt.Errorf("profile memory %q is not a size such as 4g", p.Memory)
 	}
 	return nil
 }
@@ -107,6 +121,12 @@ func containerArgs(p Profile, offer runnerapi.Offer, access executor.GitAccess, 
 		"--tmpfs=/home/agent:rw,exec,nosuid,nodev,uid=65532,gid=65532,mode=0700", "--tmpfs=/tmp:rw,nosuid,nodev,mode=1777",
 		"--mount", "type=bind,readonly,dst=/run/task,src=" + prompt,
 		"--mount", "type=bind,readonly,dst=/run/session.sock,src=" + socket}
+	if p.CPUs > 0 {
+		args = append(args, "--cpus="+strconv.FormatFloat(p.CPUs, 'f', -1, 64))
+	}
+	if p.Memory != "" {
+		args = append(args, "--memory="+p.Memory, "--memory-swap="+p.Memory)
+	}
 	path := "/usr/local/bin:/usr/bin:/bin"
 	names := make([]string, 0, len(p.Toolchains))
 	for name := range p.Toolchains {
