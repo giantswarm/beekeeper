@@ -57,8 +57,9 @@ type sessionProxy struct {
 	access executor.GitAccess
 	// Production uses the host's git credential helper and GitHub's HTTPS endpoint.
 	gitTransport http.RoundTripper
-	login        func(context.Context, string) (string, string, error)
-	pushed       func()
+	// login is the host's git login, or the person's through a workspace.
+	login  func(context.Context, string) (string, string, error)
+	pushed func()
 }
 
 func (p sessionProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -132,7 +133,9 @@ func (p sessionProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if git {
 		user, password, err := p.login(r.Context(), p.repo)
 		if err != nil {
-			http.Error(w, "host git login unavailable", http.StatusForbidden)
+			// The host's login says only that it failed; muster says why,
+			// such as the grant to connect, and never with a token.
+			http.Error(w, err.Error(), http.StatusForbidden)
 			return
 		}
 		req.SetBasicAuth(user, password)

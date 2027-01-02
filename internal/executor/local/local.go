@@ -34,6 +34,11 @@ type Config struct {
 	GitTransport http.RoundTripper `json:"-"`
 	// ResolveContext reads the already-authorized context bundle by reference.
 	ResolveContext func(context.Context, string) (json.RawMessage, error) `json:"-"`
+	// Muster gives profiles with a workspace their git, with MusterToken,
+	// the runner login's token for Muster.Audience.
+	Muster          *Muster
+	MusterToken     func(context.Context) (string, error) `json:"-"`
+	MusterTransport http.RoundTripper                     `json:"-"`
 }
 
 // Executor owns only the sessions running on this machine.
@@ -43,6 +48,7 @@ type Executor struct {
 	gitAccess         executor.GitAccess
 	gitTransport      http.RoundTripper
 	resolve           func(context.Context, string) (json.RawMessage, error)
+	muster            *musterClient
 	profiles          map[[3]string]Profile
 	mu                sync.Mutex
 	active            map[string]*session
@@ -83,7 +89,15 @@ func New(config Config) (*Executor, error) {
 		gitAccess: access, gitTransport: config.GitTransport, resolve: config.ResolveContext,
 		profiles: make(map[[3]string]Profile), active: make(map[string]*session),
 	}
+	if config.Muster != nil {
+		if e.muster, err = newMusterClient(*config.Muster, config.MusterToken, config.MusterTransport); err != nil {
+			return nil, err
+		}
+	}
 	for _, p := range config.Profiles {
+		if p.Workspace != "" && e.muster == nil {
+			return nil, fmt.Errorf("profile %s/%s/%s has a workspace but the executor no muster", p.Harness, p.Subscription, p.Provider)
+		}
 		if p.Image == "" {
 			p.Image = platformImages[p.Harness]
 		}
@@ -242,9 +256,15 @@ func (e *Executor) run(ctx context.Context, s *session, p Profile, o runnerapi.O
 		return terminal, runErr
 	}
 	defer func() { _ = file.Close() }()
+	login := gitLogin
+	if p.Workspace != "" && o.Repo != "" && e.gitAccess.Authenticated() {
+		if login, runErr = e.workspaceLogin(ctx, p.Workspace, o.Task, o.Repo); runErr != nil {
+			return terminal, runErr
+		}
+	}
 	j := &journal{task: o.Task, location: location, file: file, report: report}
 	proxyCtx, closeProxy := context.WithCancel(ctx)
-	socket, shutdown, runErr := serveSocket(proxyCtx, sessionProxy{profile: p, repo: o.Repo, branch: o.Branch, access: e.gitAccess, gitTransport: e.gitTransport, login: gitLogin, pushed: j.push})
+	socket, shutdown, runErr := serveSocket(proxyCtx, sessionProxy{profile: p, repo: o.Repo, branch: o.Branch, access: e.gitAccess, gitTransport: e.gitTransport, login: login, pushed: j.push})
 	if runErr != nil {
 		closeProxy()
 		return terminal, runErr

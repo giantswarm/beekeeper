@@ -4,7 +4,7 @@ An accepting runner calls `local.New` once and `Start` for each accepted offer. 
 
 ## Host setup
 
-Use a local Linux Docker Engine with read-only image mounts (tested with Engine 29.10). Run one runner OS account per organization, with its own private session directory, git credential helper (used under `read` and `write` [git access](runner.md#git-access)), public git author identity and provider subscriptions.
+Use a local Linux Docker Engine with read-only image mounts (tested with Engine 29.10). Run one runner OS account per organization, with its own private session directory, git credential helper (used under `read` and `write` [git access](runner.md#git-access) by profiles without a [workspace](#git-through-a-workspace)), public git author identity and provider subscriptions.
 
 Select the executor with `beekeeper runner --config runner.yaml --executor local`.
 Add the following fields to the [runner configuration](runner.md). Set an
@@ -48,6 +48,36 @@ The host proxy forwards model requests to the selected subscription. What it ser
 | `write` | The offered repository | Forwarded with the host's git login | Forwarded with the host's git login |
 
 Under `none` the session has no git: the container gets no checkout and no git remote at the host, the proxy refuses every git request and never calls the credential helper. Under `read` and `write` the proxy serves smart HTTP for the offered GitHub repository only. It obtains the host's git login from the credential helper after checking the route, applies the login to the outbound request and refuses redirects. The harness can commit with the configured public author name and email; pushing needs `write`. An existing offered branch is checked out. A new branch starts at the remote default branch.
+
+### Git through a workspace
+
+A profile can name a workspace-manager workspace instead. Its sessions then get git the way a Session in the cluster does: with the person's own grant of the workspace's provider App, which they granted once in muster (Backstage's Connections), and not with the host's git login. Pushes and pull requests show the person, through the App.
+
+```yaml
+login:
+  # ...
+  audiences:
+    muster: [openid, offline_access, email, groups, "audience:server:client_id:agent-platform"]
+executorConfig:
+  # ...
+  profiles:
+    - harness: claude
+      subscription: claude-work
+      provider: anthropic
+      model: claude-opus-5-5
+      origin: https://api.anthropic.com
+      workspace: project
+  muster:
+    url: https://muster.example.org/mcp
+    audience: muster
+```
+
+- `muster.url` is muster's MCP endpoint. `muster.audience` names the runner [login's audience](runner.md#tokens-for-other-services) for muster: a token for muster alone, separate from the one the runner sends Beekeeper. muster's `credentialProvider.localRunners.clients` lists the runner's client.
+- `muster.authorizeTool` is workspace-manager's `authorize_workspace` as muster names it, by default `x_workspace-manager_authorize_workspace`.
+
+Before the session starts, the runner calls `authorize_workspace` through muster as the person. Workspace-manager checks that they can read every repository of the workspace. The session starts only if the workspace is granted and the offered repository is one of its repositories. The runner then asks muster for the person's token of the provider instance the grant names for `github.com`. Each git request carries that token. It is fetched again at least every five minutes, so a grant disconnected in muster stops reaching the session within that time. The session never sees the token. When muster releases none, such as before the person granted the App, the session doesn't start; later, git shows muster's reason with HTTP 403.
+
+The rest is the same as with the host's login: `git.access` decides fetch and push, and only the offered branch may change. A profile without a workspace keeps the host's git login.
 
 A push may update only the offered branch. Before the host's login is read, the proxy reads the push's ref updates and refuses the whole push if any of them updates another ref, such as the default branch, a tag or another branch, or deletes the offered branch. A session offered no branch can't push at all. Creating the branch and force-pushing it are allowed. Git shows the reason for each refused ref as `[remote rejected] … (beekeeper: …)`, and nothing reaches GitHub. Signed pushes aren't supported.
 

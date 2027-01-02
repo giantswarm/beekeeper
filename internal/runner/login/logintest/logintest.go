@@ -1,6 +1,8 @@
 // Package logintest is an OIDC issuer for tests of a runner host's login:
 // discovery, the authorization endpoint with PKCE, and a token endpoint that
-// rotates refresh tokens and refuses a spent one.
+// rotates refresh tokens and refuses a spent one. As Dex does, a refresh may
+// ask for some of the login's scopes and no other, and an ID token's
+// audiences are its audience:server:client_id:<id> scopes and the client.
 package logintest
 
 import (
@@ -48,7 +50,9 @@ type Issuer struct {
 	refuse   bool
 	fail     bool
 	codes    map[string]authorization
-	live     map[string]bool
+	// live are the unspent refresh tokens and their login's scopes.
+	live     map[string][]string
+	scopes   [][]string
 	issued   int
 	idToken  string
 	redirect string
@@ -57,11 +61,17 @@ type Issuer struct {
 	failed   int
 }
 
-type authorization struct{ challenge, redirect string }
+type authorization struct {
+	challenge, redirect string
+	scopes              []string
+}
+
+// audienceScope is Dex's scope for an ID token with another client's audience.
+const audienceScope = "audience:server:client_id:"
 
 // NewIssuer starts an issuer whose ID tokens last an hour.
 func NewIssuer(t testing.TB) *Issuer {
-	i := &Issuer{t: t, lifetime: time.Hour, codes: map[string]authorization{}, live: map[string]bool{}}
+	i := &Issuer{t: t, lifetime: time.Hour, codes: map[string]authorization{}, live: map[string][]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /.well-known/openid-configuration", i.discovery)
 	mux.HandleFunc("GET /auth", i.authorize)
@@ -148,6 +158,27 @@ func (i *Issuer) Refused() (n int) { i.with(func() { n = i.refused }); return n 
 // IDToken is the last ID token the issuer issued.
 func (i *Issuer) IDToken() (id string) { i.with(func() { id = i.idToken }); return id }
 
+// Scopes are the scopes of every token the issuer issued, in order: the
+// login's, then each refresh's.
+func (i *Issuer) Scopes() (s [][]string) { i.with(func() { s = slices.Clone(i.scopes) }); return s }
+
+// Audiences are an ID token's audiences.
+func Audiences(idToken string) []string {
+	parts := strings.Split(idToken, ".")
+	if len(parts) != 3 {
+		return nil
+	}
+	b, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return nil
+	}
+	var claims struct {
+		Aud []string `json:"aud"`
+	}
+	_ = json.Unmarshal(b, &claims)
+	return claims.Aud
+}
+
 // Redirect is the redirect URL of the last authorization.
 func (i *Issuer) Redirect() (u string) { i.with(func() { u = i.redirect }); return u }
 
@@ -181,7 +212,7 @@ func (i *Issuer) authorize(w http.ResponseWriter, r *http.Request) {
 	i.mu.Lock()
 	i.issued++
 	c := "code-" + strconv.Itoa(i.issued)
-	i.codes[c] = authorization{challenge: q.Get("code_challenge"), redirect: q.Get("redirect_uri")}
+	i.codes[c] = authorization{challenge: q.Get("code_challenge"), redirect: q.Get("redirect_uri"), scopes: strings.Fields(q.Get("scope"))}
 	i.redirect = q.Get("redirect_uri")
 	i.mu.Unlock()
 	back, err := url.Parse(q.Get("redirect_uri"))
@@ -214,6 +245,7 @@ func (i *Issuer) grant(form url.Values, authorization string) (int, map[string]a
 	if form.Get("client_id") != ClientID || form.Get("client_secret") != "" || authorization != "" {
 		return refuse("invalid_client")
 	}
+	var granted, scopes []string
 	switch form.Get("grant_type") {
 	case "authorization_code":
 		a, ok := i.codes[form.Get(code)]
@@ -221,14 +253,28 @@ func (i *Issuer) grant(form url.Values, authorization string) (int, map[string]a
 		if !ok || a.redirect != form.Get("redirect_uri") || oauth2.S256ChallengeFromVerifier(form.Get("code_verifier")) != a.challenge {
 			return refuse("invalid_grant")
 		}
+		granted, scopes = a.scopes, a.scopes
 	case "refresh_token":
 		if i.fail {
 			i.failed++
 			return http.StatusInternalServerError, map[string]any{"error": "invalid_request"}, i.delay
 		}
-		if i.refuse || !i.live[form.Get("refresh_token")] {
+		var live bool
+		granted, live = i.live[form.Get("refresh_token")]
+		if i.refuse || !live {
 			i.refused++
 			return refuse("invalid_grant")
+		}
+		scopes = granted
+		if form.Has("scope") {
+			scopes = strings.Fields(form.Get("scope"))
+		}
+		for _, scope := range scopes {
+			if !slices.Contains(granted, scope) {
+				// Dex refuses before it spends the refresh token.
+				i.refused++
+				return refuse("invalid_request")
+			}
 		}
 		delete(i.live, form.Get("refresh_token"))
 		i.refresh++
@@ -238,22 +284,38 @@ func (i *Issuer) grant(form url.Values, authorization string) (int, map[string]a
 	i.issued++
 	n := strconv.Itoa(i.issued)
 	refresh := "refresh-" + n
-	i.live[refresh] = true
-	i.idToken = idToken(i.URL, "host-"+n, time.Now().Add(i.lifetime))
+	i.live[refresh] = granted
+	i.scopes = append(i.scopes, scopes)
+	i.idToken = idToken(i.URL, "host-"+n, audiences(scopes), time.Now().Add(i.lifetime))
 	return http.StatusOK, map[string]any{
 		"access_token": "access-" + n, "token_type": "Bearer", "expires_in": int(i.lifetime.Seconds()),
 		"id_token": i.idToken, "refresh_token": refresh,
 	}, i.delay
 }
 
-// idToken is an unsigned ID token that expires at exp.
-func idToken(issuer, id string, exp time.Time) string {
+// audiences are the audiences of a token with scopes: Beekeeper's when the
+// scopes name none, and the client's.
+func audiences(scopes []string) []string {
+	var aud []string
+	for _, scope := range scopes {
+		if peer, ok := strings.CutPrefix(scope, audienceScope); ok {
+			aud = append(aud, peer)
+		}
+	}
+	if len(aud) == 0 {
+		aud = []string{"beekeeper"}
+	}
+	return append(aud, ClientID)
+}
+
+// idToken is an unsigned ID token for aud that expires at exp.
+func idToken(issuer, id string, aud []string, exp time.Time) string {
 	enc := func(v any) string {
 		b, _ := json.Marshal(v)
 		return base64.RawURLEncoding.EncodeToString(b)
 	}
 	return enc(map[string]string{"alg": "RS256", "typ": "JWT"}) + "." +
-		enc(map[string]any{"iss": issuer, "sub": "host", "aud": []string{"beekeeper", ClientID}, "exp": exp.Unix(), "jti": id}) +
+		enc(map[string]any{"iss": issuer, "sub": "host", "aud": aud, "exp": exp.Unix(), "jti": id}) +
 		".c2lnbmF0dXJl"
 }
 

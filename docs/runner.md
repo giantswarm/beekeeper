@@ -45,6 +45,8 @@ store. A loopback server may use HTTP.
   the machine has it, `::1`.
 - `login.file` keeps the login, by default `login.json`. `login.caFile`
   trusts a CA for the issuer besides the system's.
+- `login.audiences` names [tokens for other services](#tokens-for-other-services),
+  each with its scopes.
 - `offer` is the runner's registration without its organization and name:
   `kind`, `slots`, `focus`, `purposes`, `harnesses`, `capabilities` and
   `limits` ([register](runner-api.md#register-and-deregister)).
@@ -103,6 +105,31 @@ that a new login ends it if it keeps failing.
 
 Anything that holds the login can act as the host's runners. Keep it
 readable only by the host.
+
+### Tokens for other services
+
+The runner may call services besides Beekeeper as its host, such as muster
+for the local executor's [workspaces](local-executor.md#git-through-a-workspace).
+Each gets its own ID token of the same login, for its audience alone, so
+neither service can replay the other's token:
+
+```yaml
+login:
+  # ...
+  scopes: [openid, offline_access, email, profile, groups, "audience:server:client_id:beekeeper"]
+  audiences:
+    muster: [openid, offline_access, email, groups, "audience:server:client_id:agent-platform"]
+```
+
+The login asks the issuer for `scopes` and every audience's scopes together.
+Each refresh then asks for one set: the token the runner sends Beekeeper
+names Beekeeper's audience and the runner's client, and the token for
+`muster` names muster's audience and the runner's client. Dex allows a
+refresh to ask for fewer scopes than its login, and issues a cross-client
+audience only if that client lists the runner's client in its
+`trustedPeers`. Both tokens live in `login.file`, refreshed under the same
+lock. Adding an audience needs a new login: the issuer refuses a refresh
+for scopes its login didn't have, and the runner says so.
 
 A local runner can also read its host's ID token from a file: set
 `tokenFile` in place of `login`. Replace the file, atomically, before the
@@ -244,6 +271,9 @@ git:
 - `read`: sessions fetch with the host's git login and cannot push.
 - `write`: sessions fetch and push with the host's git login, to their
   offered branch only.
+
+A local profile with a [workspace](local-executor.md#git-through-a-workspace)
+uses the person's grant, released by muster, in place of the host's git login.
 
 The local executor enforces the level in its host proxy. See
 [what a session can access](local-executor.md#what-a-session-can-access).
